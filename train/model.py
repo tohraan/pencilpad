@@ -5,7 +5,7 @@ from pathlib import Path
 from sim import rs
 ROOT=Path(__file__).resolve().parent.parent
 AZ='abcdefghijklmnopqrstuvwxyz';JUNK=26
-CFG=dict(sim=500,per=0,junk=0,hidden=200,epochs=25,view='trim',tail=1.0)
+CFG=dict(ens=3,sim=500,per=300,junk=4000,hidden=200,epochs=25,view='both',tail=1.0)  # best so far; EXPERIMENTS.md says why
 def feat(S): return base.feat([np.asarray(q)[:,:2] for q in S])
 def norm(S):
     P=np.concatenate(S)[:,:2];lo,hi=P.min(0),P.max(0);z=max(*(hi-lo),1e-6);return [(np.asarray(q)[:,:2]-lo)/z for q in S]
@@ -49,6 +49,7 @@ def fit(X,y,cfg,seed):
                 M[i]=.9*M[i]+.1*g;V[i]=.999*V[i]+.001*g*g;W[i]=(W[i]-(.002*(1-e/cfg['epochs'])+5e-5)*(M[i]/(1-.9**t))/(np.sqrt(V[i]/(1-.999**t))+1e-8)).astype('f')
     return W
 def logp(W,*V):
+    if isinstance(W[0],list): return np.mean([logp(w,*V) for w in W],0)   # several networks vote
     """letter scores for one group of strokes, averaged over the views given (trimmed, untrimmed)"""
     if len(V)>1: return np.mean([logp(W,S) for S in V],0)
     S=V[0];
@@ -56,9 +57,8 @@ def logp(W,*V):
 
 def lexicon(extra=()):
     D={}
-    for l in open(ROOT/'data/words/en_50k.txt'):
-        w,n=l.split()
-        if w.isascii() and w.isalpha() and (len(w)>1 or w in 'ai'): D[w]=int(n)
+    for l in open(ROOT/'data/words/english.txt'):      # subtitles word counts, kept only if the Mac's spell checker knows the word
+        w,n,k=l.split();D[w]=int(n)/(8 if k=='c' else 1)
     T=sum(D.values());
     for w in extra: D[w]=max(D.get(w,0),2000)
     return {w:math.log(n/T) for w,n in D.items()}
@@ -69,7 +69,7 @@ def trie(D):
         for c in w: n=n.setdefault(c,{})
         n['$']=p
     return R
-DEC=dict(lm=.35,junk=-5.,bonus=0.,beam=300,maxg=3,gp=0.)
+DEC=dict(lm=.85,junk=-5.,bonus=0.,beam=300,maxg=3,gp=1.,oov=-10.,oovc=-6.)   # oov, oovc: cost of a word that is not in the dictionary, per word and per letter
 def strokeprior(L):
     """how many strokes this person uses for each letter: log P(strokes | letter)"""
     P=np.full((26,4),.1);P[:,1]=.6
@@ -94,4 +94,10 @@ def decode(W,S,T,dec=DEC,top=5,prior=None):
     R={}
     for sc,w,node in B[n]:
         if '$' in node: s=sc+dec['lm']*node['$'];R[w]=max(R.get(w,-1e9),s)
+    F=[(0.,'')]+[None]*n                  # the letters exactly as read, for names and words the dictionary lacks
+    for i in range(1,n+1):
+        o=[(F[i-1][0]+dec['junk'],F[i-1][1])]
+        for g in range(1,min(i,dec['maxg'])+1): k=int(np.argmax(G[i-g,g]));o.append((F[i-g][0]+max(G[i-g,g][k],-14)+dec['bonus']+dec['lm']*dec['oovc'],F[i-g][1]+AZ[k]))
+        F[i]=max(o,key=lambda a:a[0])
+    if n and F[n][1]: s=F[n][0]+dec['lm']*dec['oov'];R[F[n][1]]=max(R.get(F[n][1],-1e9),s)
     return sorted(R.items(),key=lambda a:-a[1])[:top]

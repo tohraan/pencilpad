@@ -9,3 +9,7 @@ data/
 *.app/
 __pycache__/
 .DS_Store
+model.bin
+words.txt
+hand.txt
+my-words.txt

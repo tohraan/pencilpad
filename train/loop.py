@@ -1,5 +1,5 @@
 """One round: python3 loop.py "what changed" key=value ...   Cross-validated letters (hold out a whole round of 26) and words never trained on."""
-import sys,json,time,collections,numpy as np,data
+import sys,json,time,collections,hashlib,pickle,numpy as np,data
 from model import *
 from concurrent.futures import ProcessPoolExecutor
 def views(s,v):
@@ -7,9 +7,14 @@ def views(s,v):
     T=data.load(s);N=data.load(f'{s}-notrim');return [(i,w,{'trim':(a,),'raw':(b,),'both':(a,b)}[v]) for (i,w,a),(_,_,b) in zip(T,N) if len(a)==len(b)]
 def job(a):
     cfg,dec,seed,fold,ses=a;D=[(s,*x) for s in ses for x in views(s,cfg['view'])];L=[((s,i//26),w,S) for s,i,w,S in D if i<78];rnds=sorted({r for r,_,_ in L})
-    X,y=simset(cfg,seed);hold=rnds[fold] if fold<len(rnds) else None;tr=[(w,S) for r,w,V in L if r!=hold for S in V]
+    hold=rnds[fold] if fold<len(rnds) else None;tr=[(w,S) for r,w,V in L if r!=hold for S in V]
+    key=ROOT/('data/net-'+hashlib.md5(repr((sorted(cfg.items()),seed,fold,ses,[len(q) for _,S in tr for q in S])).encode()).hexdigest()[:12]+'.pkl')
+    if key.exists(): return score(pickle.load(open(key,'rb')),cfg,dec,seed,hold,L,D,tr)
+    X,y=simset(cfg,seed)
     if cfg['per']: P,q=personal(tr,cfg,np.random.default_rng(seed+7));X=np.r_[X,P];y=np.r_[y,q]
-    W=fit(X,y,cfg,seed)
+    W=fit(X,y,cfg,seed) if cfg['ens']==1 else [fit(X,y,cfg,seed+100*k) for k in range(cfg['ens'])]
+    pickle.dump(W,open(key,'wb'));return score(W,cfg,dec,seed,hold,L,D,tr)
+def score(W,cfg,dec,seed,hold,L,D,tr):
     if hold is not None: return 'L',seed,[(w,[AZ[k] for k in np.argsort(-logp(W,*V)[:26])[:3]]) for r,w,V in L if r==hold]
     T=trie(lexicon(['dubai','tohraan']));pr=strokeprior(tr);return 'W',seed,[(w,[z for z,_ in decode(W,S,T,dec,prior=pr)]) for s,i,w,S in D if i>=78]
 def run(cfg,dec,seeds=3,ses=(1,)):

@@ -26,16 +26,17 @@ static const int nSteps = sizeof steps/sizeof *steps;
 #define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
 #define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
 #define GAP MAX(0.07,3.2*dt) // a stroke only ends after this long without a usable reading (longer when the trackpad is in slow mode)
-@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; } @end
+@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; } @end
 static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
 @interface Pad () - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
 #include "Learn.h"
+#include "Reader.h"
 @implementation Pad
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)mouseDown:(NSEvent*)e {}
-- (void)clear { pts = [NSMutableData data]; raw = [NSMutableData data]; total = off = 0; down = NO; lastT = pt = -1; hasEnd = NO; if (!ink) ink = 40; self.needsDisplay = YES; }
+- (void)clear { pts = [NSMutableData data]; raw = [NSMutableData data]; full = [NSMutableData data]; total = off = 0; down = NO; lastT = pt = -1; hasEnd = NO; if (!ink) ink = 40; self.needsDisplay = YES; }
 - (void)mark:(const char*)s { if (log) { fprintf(log,"%.4f,P,%s,,,\n",CFAbsoluteTimeGetCurrent(),s); fflush(log); } }
 - (void)keyDown:(NSEvent*)e {
   unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
@@ -96,21 +97,25 @@ static BOOL far(Pt a, Pt b) { return b.t-a.t<.02 && hypot((b.rx-a.rx)*143,(b.ry-
 static double LEAD = 20; // mm: a longer lead-in is a real line, such as the first leg of a v
 static double TURN = 45, HT = .7; // degrees; push below this share of the usual counts as a lead-in. Tuned on the traced run of 2026-12-13
 static double HC = .5, TC = .4; // how much of the usual push a stroke needs before its start / end counts as writing
-- (void)finish {                               // trim the weak, unreliable readings where the Pencil lands and lifts
-  if (!down) return; down = NO; long n = pts.length/sizeof(Pt), s = n-1; Pt *p = pts.mutableBytes; while (s>0 && !p[s].start) s--;
-  long m = n-s; double *v = malloc(m*sizeof *v); for (long i=0;i<m;i++) v[i] = p[s+i].f; qsort(v,m,sizeof *v,cmpD); double peak = v[(long)(.7*m)], cut = HC*peak, cutE = TC*peak; free(v);
+// Trims the weak, unreliable readings where the Pencil lands and lifts. Returns what is left of points s..n-1.
+- (NSRange)trim:(const Pt*)p from:(long)s to:(long)n hc:(double)hc tc:(double)tc turn:(double)turn {
+  long m = n-s; double *v = malloc(m*sizeof *v); for (long i=0;i<m;i++) v[i] = p[s+i].f; qsort(v,m,sizeof *v,cmpD); double peak = v[(long)(.7*m)], cut = hc*peak, cutE = tc*peak; free(v);
   long i = s, j = n; while (i<j && p[i].f<cut) i++; while (j>i && p[j-1].f<cutE) j--;
   BOOL slow = m>1 && (p[n-1].t-p[s].t)/(m-1)>.02; long k = slow?1:4;
   if (anchor) { while (j-i>k && p[j-1].f<.95*peak && [self tail:p[j-1-k] to:p[j-1]]) j--; while (j-i>k && p[i].f<.95*peak && [self tail:p[i+k] to:p[i]]) i++; }
-  if (TURN>0) { // aiming slide: a light lead-in that then turns a corner into the real stroke
+  if (turn>0) { // aiming slide: a light lead-in that then turns a corner into the real stroke
     long a = i; while (a<j-1 && p[a].f<HT*peak) a++; long b = a; while (b<j-1 && hypot((p[b].x-p[a].x)*143,(p[b].y-p[a].y)*85)<6) b++;
     double ux=(p[a].x-p[i].x)*143, uy=(p[a].y-p[i].y)*85, vx=(p[b].x-p[a].x)*143, vy=(p[b].y-p[a].y)*85, U=hypot(ux,uy), V=hypot(vx,vy);
-    if (a>i && U>3 && U<LEAD && V>3 && (ux*vx+uy*vy)/(U*V)<cos(TURN*M_PI/180)) i = a; }
+    if (a>i && U>3 && U<LEAD && V>3 && (ux*vx+uy*vy)/(U*V)<cos(turn*M_PI/180)) i = a; }
   for (long q=MIN(i+6,j-1);q>i;q--) if (far(p[q-1],p[q])) { i = q; break; }      // a jump just after landing or just before lifting is not writing
   for (long q=MAX(j-6,i+1);q<j;q++) if (far(p[q-1],p[q])) { j = q; break; }
-  if (j-i<(slow?2:5)) { pts.length = s*sizeof(Pt); return; }
-  memmove(p+s,p+i,(j-i)*sizeof(Pt)); p[s].start = YES; pts.length = (s+j-i)*sizeof(Pt);
-  hasEnd = YES; ex = p[s+j-i-1].x; ey = p[s+j-i-1].y; }
+  return j-i<(slow?2:5) ? NSMakeRange(0,0) : NSMakeRange(i,j-i); }
+- (void)finish { if (!down) return; down = NO; long n = pts.length/sizeof(Pt), s = n-1; Pt *p = pts.mutableBytes; while (s>0 && !p[s].start) s--;
+  NSRange r = [self trim:p from:s to:n hc:HC tc:TC turn:TURN], w = [self trim:p from:s to:n hc:0 tc:0 turn:0];
+  if (!r.length) { pts.length = s*sizeof(Pt); return; }
+  long at = full.length; [full appendBytes:p+w.location length:w.length*sizeof(Pt)]; ((Pt*)((char*)full.mutableBytes+at))->start = YES;   // the untrimmed stroke, for the reader
+  memmove(p+s,p+r.location,r.length*sizeof(Pt)); p[s].start = YES; pts.length = (s+r.length)*sizeof(Pt);
+  hasEnd = YES; ex = p[s+r.length-1].x; ey = p[s+r.length-1].y; }
 - (void)hexes:(CGFloat)W h:(CGFloat)H {        // fill every hexagon the smoothed stroke passed through
   const CGFloat R = 22, w = R*sqrt(3), v = R*1.5; NSMutableSet *hit = [NSMutableSet set]; const Pt *p = pts.bytes;
   for (NSUInteger i=0;i<pts.length/sizeof(Pt);i++) { int k = (!i||p[i].start)?1:1+hypot((p[i].x-p[i-1].x)*W,(p[i].y-p[i-1].y)*H)/6;
@@ -180,6 +185,8 @@ static void drawInk(NSData *pts, CGFloat ox, CGFloat oy, CGFloat W, CGFloat H, C
 @end
 
 static Pad *pad;
+static void readItem(Pad *pad, NSMutableString *o, int i, const char *w) { static double G[MAXS][MAXG+1][26]; NSArray *r = readWord(pad->pts,pad->full,NO,G); [o appendFormat:@"%d,%s,%@,",i,w,[r componentsJoinedByString:@" "]];
+  for (int k=0;k<26;k++) [o appendFormat:@"%.4f ",G[0][1][k]]; [o appendString:@"\n"]; }
 static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x = n?t[0].x:0, y = n?t[0].y:0, s = n?t[0].size:0, now = CFAbsoluteTimeGetCurrent();
   dispatch_async(dispatch_get_main_queue(),^{ [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = CFAbsoluteTimeGetCurrent();
@@ -239,6 +246,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     printf("strokes %d, clicks filtered %d, jumps over 6 mm left in ink %d\n",strokes,pad->clicks,jumps); NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r];
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; return 0; }
   if (argc>2 && !strcmp(argv[1],"--strokes")) return strokes(pad,argv[2]);
+  if (argc>2 && !strcmp(argv[1],"--read")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } reading = YES; return strokes(pad,argv[2]); }
   if (argc>2 && !strcmp(argv[1],"--learntest")) { int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?26*PER+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
