@@ -5,12 +5,12 @@ typedef struct { CGFloat x, y, w; } Dot; // screen points from the bottom left, 
 @interface Mark : NSObject { @public NSData *d; int tool, col; } @end
 @implementation Mark @end
 static CFMachPortRef keyTap; static double frameT; static BOOL pressed;
-static NSPanel *glass, *bar; static NSView *inkView, *liveView, *barView; static NSMutableDictionary *inks, *undos; static NSString *front = @"none"; static int tool, colour; static BOOL whole, whitePage, held, wasHeld, cand; static NSRect box; static CGPoint hold, boxPtr = {-1,-1}; static double landT0, landX, landY, clearT; static int lastN; static dispatch_queue_t penQ; static NSData *going;
+static NSPanel *glass, *bar; static NSView *inkView, *liveView, *barView; static NSMutableDictionary *inks, *undos; static NSString *front = @"none"; static int tool, colour = 1; static BOOL whole, whitePage, held, wasHeld, cand; static NSRect box; static CGPoint hold, boxPtr = {-1,-1}; static double firstT, landT0, landX, landY, clearT; static int lastN; static dispatch_queue_t penQ; static NSData *going;
 static NSColor *inkColour(int i) { CGFloat c[5][3] = {{.08,.09,.11},{.10,.42,.98},{.90,.18,.16},{.10,.62,.32},{.98,.75,.05}}; return [NSColor colorWithSRGBRed:c[i][0] green:c[i][1] blue:c[i][2] alpha:1]; }
 static NSMutableArray *marks(void) { return inks[front] ?: (inks[front] = [NSMutableArray array]); }
 static void keep(void) { NSMutableArray *u = undos[front] ?: (undos[front] = [NSMutableArray array]); [u addObject:[marks() copy]]; if (u.count>60) [u removeObjectAtIndex:0]; }
 static void undo(void) { NSMutableArray *u = undos[front]; if (!u.count) return; inks[front] = [u.lastObject mutableCopy]; [u removeLastObject]; inkView.needsDisplay = YES; }
-static int mode(void) { return dry && getenv("MODE") ? atoi(getenv("MODE")) : [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"][front] intValue]; }
+static int mode(void) { return getenv("MODE") ? atoi(getenv("MODE")) : [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"][front] intValue]; }
 static void setMode(int m) { NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"] mutableCopy] ?: [NSMutableDictionary dictionary]; d[front] = @(m); [NSUserDefaults.standardUserDefaults setObject:d forKey:@"modes"]; [pad clear]; seen = 0; guess = nil; }
 
 // The same stroke, evenly spaced and lightly smoothed, in screen points. Uses the trimmed stroke unless trimming took a real piece of it.
@@ -38,6 +38,7 @@ static void copyInk(void) { NSRect r = NSZeroRect; for (Mark *m in marks()) r = 
 static void penEvent(CGEventType k, CGPoint p, double f) { CGEventRef e = CGEventCreateMouseEvent(NULL,k,p,kCGMouseButtonLeft); CGEventSetFlags(e,0); CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); if (!getenv("PLAIN")) { CGEventSetIntegerValueField(e,kCGMouseEventSubtype,kCGEventMouseSubtypeTabletPoint); CGEventSetDoubleValueField(e,kCGTabletEventPointPressure,f); CGEventSetIntegerValueField(e,kCGTabletEventDeviceID,7); } CGEventSetDoubleValueField(e,kCGMouseEventPressure,f); CGEventPost(kCGHIDEventTap,e); CFRelease(e); usleep(1000); }
 static void penNear(BOOL in) { CGEventRef e = CGEventCreate(NULL); CGEventSetType(e,kCGEventTabletProximity); CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); CGEventSetIntegerValueField(e,kCGTabletProximityEventEnterProximity,in); CGEventSetIntegerValueField(e,kCGTabletProximityEventPointerType,tool==ERASE?3:1); CGEventSetIntegerValueField(e,kCGTabletProximityEventDeviceID,7); CGEventPost(kCGHIDEventTap,e); CFRelease(e); usleep(2000); }
 static void sendStroke(NSData *d) { if (IsSecureEventInputEnabled()) { say(@"Password field: not drawing here"); return; } if (!penQ) penQ = dispatch_queue_create("pen",NULL); CGFloat H = NSScreen.screens[0].frame.size.height; CGPoint back = hold; going = d;
+  if (getenv("DUMPINK")) { FILE *f = fopen(getenv("DUMPINK"),"a"); const Dot *p = d.bytes; for (long i=0;i<d.length/sizeof(Dot);i++) fprintf(f,"%s%.1f,%.1f",i?" ":"",p[i].x,H-p[i].y); fputs("\n",f); fclose(f); } // tests only
   dispatch_async(penQ,^{ const Dot *p = d.bytes; long n = d.length/sizeof(Dot), step = MAX(1,(n+119)/120); if (!getenv("PLAIN")) penNear(YES); CGPoint q = {p[0].x,H-p[0].y}; penEvent(kCGEventMouseMoved,q,0);
     #define PRESS(i) MAX(.05,MIN(1,(p[i].w/2.6-.4)/1.15))
     penEvent(kCGEventLeftMouseDown,q,PRESS(0)); for (long i=step;i<n;i+=step) penEvent(kCGEventLeftMouseDragged,(CGPoint){p[i].x,H-p[i].y},PRESS(i)); q = (CGPoint){p[n-1].x,H-p[n-1].y}; penEvent(kCGEventLeftMouseDragged,q,PRESS(n-1)); penEvent(kCGEventLeftMouseUp,q,0); if (!getenv("PLAIN")) penNear(NO); CGWarpMouseCursorPosition(back);
@@ -48,8 +49,8 @@ static void placeBox(void) { NSRect s = NSScreen.screens[0].frame; CGSize mm = C
 static CGPoint pointer(void) { CGEventRef e = CGEventCreate(NULL); CGPoint p = CGEventGetLocation(e); CFRelease(e); return p; }
 static void letGo(void) { if (cand || held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; }
 static void fingerAt(int n, double x, double y, double t) { frameT = t; if (n==0) letGo();
-  else if (lastN!=1 && n==1 && !held && CORNER(x,y)) { cand = YES; landT0 = t; landX = x; landY = y; if (!dry) { hold = pointer(); if (setClick) setClick(trackpad,false); } }
-  else if (cand && !held && (n>1 || hypot((x-landX)*MMX,(y-landY)*MMY)>4)) letGo();
+  else if (lastN!=1 && n==1 && !held && CORNER(x,y)) { cand = YES; landT0 = firstT = t; landX = x; landY = y; if (!dry) { hold = pointer(); if (setClick) setClick(trackpad,false); } }
+  else if (cand && !held) { if (n>1 || !CORNER(x,y)) letGo(); else if (hypot((x-landX)*MMX,(y-landY)*MMY)>2) { if (!dry && t-firstT>.4) hold = pointer(); landT0 = t; landX = x; landY = y; } } // still sliding: wait until it rests
   lastN = n; }
 static void pressAt(double f, double t) { if (!cand || held || f<40 || t-landT0<.12) return; held = wasHeld = YES; if (keyTap) CGEventTapEnable(keyTap,true); if (!dry) CGWarpMouseCursorPosition(hold); if (hypot(hold.x-boxPtr.x,hold.y-boxPtr.y)>6) boxPtr = hold; placeBox(); }
 
@@ -71,10 +72,11 @@ static void inkAt(double t) { // called 60 times a second in Mark and Draw
 
 @interface InkView : NSView @end
 @implementation InkView - (void)drawRect:(NSRect)r { if (whitePage) { [NSColor.whiteColor setFill]; NSRectFill(r); } paintMarks(); } @end
-static CGFloat barTop = 70;
+static CGFloat barTop = 70; static double slowFrame;
 static void pill(NSString *s, CGFloat x, CGFloat y) { NSDictionary *a = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSForegroundColorAttributeName:NSColor.whiteColor}; NSSize z = [s sizeWithAttributes:a]; [[NSColor colorWithWhite:.12 alpha:.88] setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x-z.width/2-12,y-z.height/2-6,z.width+24,z.height+12) xRadius:13 yRadius:13] fill]; [s drawAtPoint:NSMakePoint(x-z.width/2,y-z.height/2) withAttributes:a]; }
 @interface LiveView : NSView @end
-@implementation LiveView - (void)drawRect:(NSRect)r { double now = CFAbsoluteTimeGetCurrent(); if (now-noteT<4 && mode()!=WORDS) pill(note,NSMidX(self.bounds),barTop+22);
+@implementation LiveView - (void)drawRect:(NSRect)r { double z = CFAbsoluteTimeGetCurrent(); [self draw]; slowFrame = MAX(slowFrame,CFAbsoluteTimeGetCurrent()-z); }
+- (void)draw { double now = CFAbsoluteTimeGetCurrent(); if (now-noteT<4 && mode()!=WORDS) pill(note,NSMidX(self.bounds),barTop+22);
   if (mode()==WORDS) return; if (going) paint(going,PEN,[inkColour(colour) colorWithAlphaComponent:.6]); if (!held) return; NSBezierPath *b = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,1,1) xRadius:14 yRadius:14]; [[NSColor colorWithWhite:.5 alpha:.05] setFill]; [b fill]; [[NSColor.systemBlueColor colorWithAlphaComponent:.55] setStroke]; b.lineWidth = 1.5; [b stroke]; if (pad->hand) pill(@"Your writing hand is touching the trackpad",NSMidX(box),NSMaxY(box)-24); else if (pad->b0<FIRM) pill(@"Press your resting finger firmer",NSMidX(box),NSMaxY(box)-24); else if (pad->clk-pad->stillT>2.5 && pad->clk-pad->inkT>1) pill(@"Roll your resting finger a tiny bit",NSMidX(box),NSMaxY(box)-24);
   if (pad->down) { NSData *d = clean(lastStroke(pad->pts),.4); if (tool==ERASE) { const Dot *p = d.bytes; long n = d.length/sizeof(Dot); if (n) { NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p[n-1].x-10,p[n-1].y-10,20,20)]; [NSColor.systemRedColor setStroke]; [o stroke]; } } else paint(d,tool,inkColour(colour)); }
   else if (pad->clk-pad->pt<.12) { NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(box.origin.x+pad->px*box.size.width-4,box.origin.y+pad->py*box.size.height-4,8,8)]; [inkColour(colour) setStroke]; [o stroke]; } } @end // light press: shows where the Pencil is
@@ -83,11 +85,11 @@ static const struct { const char *sym, *tip; unichar key; } btn[] = { {"highligh
 #define NB (int)(sizeof btn/sizeof *btn)
 static void wordKeys(BOOL on);
 static void refresh(void) { if (!glass) return; inkView.needsDisplay = liveView.needsDisplay = barView.needsDisplay = YES; glass.ignoresMouseEvents = !whitePage; if (writing && mode()==WORDS) [strip orderFrontRegardless]; else [strip orderOut:nil]; wordKeys(writing && mode()==WORDS); }
-static BOOL inkKey(unichar c, BOOL click) { int m = mode(); switch (c) { case 'm': setMode(MARK); break; case 'd': setMode(DRAW); break; case 't': setMode(WORDS); break; case 'p': tool = PEN; break; case 'h': tool = HIGH; if (!colour) colour = 4; break; case 'e': tool = ERASE; break; case '1': case '2': case '3': case '4': case '5': colour = c-'1'; break;
+static BOOL inkKey(unichar c, BOOL click) { int m = mode(); switch (c) { case 'm': setMode(MARK); break; case 'd': setMode(DRAW); break; case 't': setMode(WORDS); break; case 'p': tool = PEN; break; case 'h': tool = HIGH; colour = 4; break; case 'e': tool = ERASE; break; case '1': case '2': case '3': case '4': case '5': colour = c-'1'; break;
     case 'z': if (m==DRAW) { if (!dry) for (int d=1;d>=0;d--) { CGEventRef e = CGEventCreateKeyboardEvent(NULL,kVK_ANSI_Z,d); CGEventSetFlags(e,kCGEventFlagMaskCommand); CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); CGEventPost(kCGHIDEventTap,e); CFRelease(e); } } else undo(); break;
     case 'c': copyInk(); break; case 'x': if (!marks().count) break; if (click || CFAbsoluteTimeGetCurrent()-clearT<2) { keep(); [marks() removeAllObjects]; } else { clearT = CFAbsoluteTimeGetCurrent(); say(@"Press X again to clear"); } break;
     case 'f': whole = !whole; placeBox(); break; case 'w': whitePage = !whitePage; break; default: return NO; }
-  if (tool!=HIGH && colour==4 && c=='p') colour = 0; refresh(); return YES; }
+  if (colour==4 && c=='p') colour = 1; refresh(); return YES; }
 @interface BarView : NSView @end
 @implementation BarView - (BOOL)acceptsFirstMouse:(NSEvent*)e { return YES; }
 - (int)at:(CGFloat)x { CGFloat a = 34; for (int i=0;i<NB;i++) { CGFloat w = btn[i].sym?30:12; if (btn[i].sym && x>=a && x<a+w) return i; a += w; } return -1; }

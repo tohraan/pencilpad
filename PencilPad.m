@@ -267,7 +267,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
     clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
     static dispatch_source_t q[3]; int sg[] = {SIGINT,SIGTERM,SIGHUP}; for (int i=0;i<3;i++) { signal(sg[i],SIG_IGN); q[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sg[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(q[i],^{ [NSApp terminate:nil]; }); dispatch_resume(q[i]); }
-    buildUI(); rt(dev,onTouch); rf(dev,onForce); if (go(dev,0)) { puts("trackpad start failed"); return 1; }
+    buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }
     [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ typeTick(); }]; if (argc>1 && !strcmp(argv[1],"--on")) setWriting(YES); [NSApp run]; return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
   NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; BOOL learn = argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
