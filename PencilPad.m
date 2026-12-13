@@ -184,16 +184,19 @@ static void drawInk(NSData *pts, CGFloat ox, CGFloat oy, CGFloat W, CGFloat H, C
   [self text:[NSString stringWithFormat:@"%@    C clear   [ ] ink firmness: %.0f   H hexagons   D raw dots   Space guided test%@   Q quit",anchor?(b0<FIRM?@"PRESS YOUR RESTING FINGER FIRMER":dt>.02?@"SLOW MODE: wiggle your resting finger":@"FINGER ON"):@"no finger",ink,PG?@"   Delete undo word   Return new line   P page on/off":@""] at:H+10 size:12]; }
 @end
 
-static Pad *pad;
+static Pad *pad; static NSPanel *strip; static BOOL writing;
 static void readItem(Pad *pad, NSMutableString *o, int i, const char *w) { static double G[MAXS][MAXG+1][26]; NSArray *r = readWord(pad->pts,pad->full,NO,G); [o appendFormat:@"%d,%s,%@,",i,w,[r componentsJoinedByString:@" "]];
   for (int k=0;k<26;k++) [o appendFormat:@"%.4f ",G[0][1][k]]; [o appendString:@"\n"]; }
 static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x = n?t[0].x:0, y = n?t[0].y:0, s = n?t[0].size:0, now = CFAbsoluteTimeGetCurrent();
-  dispatch_async(dispatch_get_main_queue(),^{ [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
+  dispatch_async(dispatch_get_main_queue(),^{ if (strip && !writing) return; [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = CFAbsoluteTimeGetCurrent();
-  dispatch_async(dispatch_get_main_queue(),^{ [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
+  dispatch_async(dispatch_get_main_queue(),^{ if (strip && !writing) return; [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
 
 static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
 void filmLog(const char *s) { [pad mark:s]; }
+
+#include "Type.h"
+static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
 
 int main(int argc, char **argv) { @autoreleasepool {
   [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -247,6 +250,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; return 0; }
   if (argc>2 && !strcmp(argv[1],"--strokes")) return strokes(pad,argv[2]);
   if (argc>2 && !strcmp(argv[1],"--read")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } reading = YES; return strokes(pad,argv[2]); }
+  if (argc>2 && !strcmp(argv[1],"--typetest")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } loadHand([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent]); return typeTest(pad,argv[2],argc>3?argv[3]:NULL); }
   if (argc>2 && !strcmp(argv[1],"--learntest")) { int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?26*PER+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
@@ -255,6 +259,13 @@ int main(int argc, char **argv) { @autoreleasepool {
   void *dev = mk&&go&&rt&&rf ? mk() : NULL; if (!dev) { puts("trackpad not available"); return 1; }
   trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
+  if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) { // the product: menu bar, floating strip, typing. Nothing written here is recorded, except words the user corrects
+    NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { puts("model missing"); return 1; } loadHand(res);
+    FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
+    clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
+    static dispatch_source_t q[3]; int sg[] = {SIGINT,SIGTERM,SIGHUP}; for (int i=0;i<3;i++) { signal(sg[i],SIG_IGN); q[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sg[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(q[i],^{ [NSApp terminate:nil]; }); dispatch_resume(q[i]); }
+    buildUI(); rt(dev,onTouch); rf(dev,onForce); if (go(dev,0)) { puts("trackpad start failed"); return 1; }
+    [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ typeTick(); }]; if (argc>1 && !strcmp(argv[1],"--on")) setWriting(YES); [NSApp run]; return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
   NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; BOOL learn = argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
   if (learn) { NSString *pd = [[dir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"practice"]; [NSFileManager.defaultManager createDirectoryAtPath:[pd stringByAppendingPathComponent:@"locked"] withIntermediateDirectories:YES attributes:nil error:nil];

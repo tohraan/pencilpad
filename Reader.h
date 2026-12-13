@@ -25,7 +25,8 @@ static void letterScores(const Str *s, int n, double *out) { float x[RD]; featur
   for (int a=0;a<M.nets;a++) { const float *b = w+RD*H, *v = b+H, *c = v+H*K; memcpy(h,b,H*sizeof *h); for (int i=0;i<RD;i++) if (x[i]) for (int j=0;j<H;j++) h[j] += x[i]*w[i*H+j];
     double o[K], top = -1e9, sum = 0; for (int k=0;k<K;k++) o[k] = c[k]; for (int j=0;j<H;j++) if (h[j]>0) for (int k=0;k<K;k++) o[k] += h[j]*v[j*K+k];
     for (int k=0;k<K;k++) top = MAX(top,o[k]); for (int k=0;k<K;k++) sum += exp(o[k]-top); for (int k=0;k<K;k++) out[k] += o[k]-top-log(sum); w = c+K; } }
-typedef struct { double s; int node, n; char w[24]; } Hyp;
+typedef struct { double s; int node, n, g; char w[24]; } Hyp; // g: strokes in the last letter, with stray marks after it
+static int lastG;
 static int cmpH(const void *a, const void *b) { double d = ((const Hyp*)b)->s-((const Hyp*)a)->s; return d<0?-1:d>0; }
 #define MAXS 60
 #define MAXG 3
@@ -36,11 +37,12 @@ static NSArray *decode(const Str *t, const Str *r, int n, BOOL partial, double (
   if (scores) memcpy(scores,G,sizeof(double)*n*(MAXG+1)*26);
   NSMutableData *B[MAXS+1]; for (int i=0;i<=n;i++) B[i] = [NSMutableData data]; Hyp z = {0}; [B[0] appendBytes:&z length:sizeof z];
   for (int i=0;i<n;i++) { Hyp *h = B[i].mutableBytes; int c = B[i].length/sizeof *h; qsort(h,c,sizeof *h,cmpH); c = MIN(c,BEAM);
-    for (int a=0;a<c;a++) { Hyp q = h[a]; q.s += M.junk; [B[i+1] appendBytes:&q length:sizeof q]; if (h[a].n>=22) continue;
-      for (int g=1;g<=MAXG && i+g<=n;g++) for (int k=0;k<26;k++) { int kid = N[h[a].node].kid[k]; if (!kid) continue; q = h[a]; q.s += MAX(G[i][g][k],-14)+M.bonus; q.node = kid; q.w[q.n++] = 'a'+k; [B[i+g] appendBytes:&q length:sizeof q]; } } }
+    for (int a=0;a<c;a++) { Hyp q = h[a]; q.s += M.junk; q.g++; [B[i+1] appendBytes:&q length:sizeof q]; if (h[a].n>=22) continue;
+      for (int g=1;g<=MAXG && i+g<=n;g++) for (int k=0;k<26;k++) { int kid = N[h[a].node].kid[k]; if (!kid) continue; q = h[a]; q.s += MAX(G[i][g][k],-14)+M.bonus; q.node = kid; q.g = g; q.w[q.n++] = 'a'+k; [B[i+g] appendBytes:&q length:sizeof q]; } } }
   NSMutableDictionary *R = [NSMutableDictionary dictionary]; void (^put)(const Hyp*,double) = ^(const Hyp *h, double s) { NSString *w = @(h->w); if (w.length && (!R[w] || [R[w] doubleValue]<s)) R[w] = @(s); };
   Hyp *h = B[n].mutableBytes; int c = B[n].length/sizeof *h; for (int a=0;a<c;a++) { float p = partial?N[h[a].node].best:N[h[a].node].end; if (h[a].n && p) put(h+a,h[a].s+M.lm*p); }
-  static Hyp F[MAXS+1]; F[0] = z; for (int i=1;i<=n;i++) { F[i] = F[i-1]; F[i].s += M.junk; for (int g=1;g<=MAXG && g<=i;g++) { int k = 0; for (int q=1;q<26;q++) if (G[i-g][g][q]>G[i-g][g][k]) k = q; Hyp q = F[i-g]; if (q.n>=22) continue; q.s += MAX(G[i-g][g][k],-14)+M.bonus+M.lm*M.oovc; q.w[q.n++] = 'a'+k; if (q.s>F[i].s) F[i] = q; } }
+  static Hyp F[MAXS+1]; F[0] = z; for (int i=1;i<=n;i++) { F[i] = F[i-1]; F[i].s += M.junk; F[i].g++; for (int g=1;g<=MAXG && g<=i;g++) { int k = 0; for (int q=1;q<26;q++) if (G[i-g][g][q]>G[i-g][g][k]) k = q; Hyp q = F[i-g]; if (q.n>=22) continue; q.s += MAX(G[i-g][g][k],-14)+M.bonus+M.lm*M.oovc; q.g = g; q.w[q.n++] = 'a'+k; if (q.s>F[i].s) F[i] = q; } }
+  double top = -1e9; lastG = 1; for (int a=0;a<c;a++) { float p = partial?N[h[a].node].best:N[h[a].node].end; if (h[a].n && p && h[a].s+M.lm*p>top) { top = h[a].s+M.lm*p; lastG = h[a].g; } } if (F[n].n && F[n].s+M.lm*M.oov>top) lastG = F[n].g;
   if (F[n].n) put(F+n,F[n].s+M.lm*M.oov);
   NSArray *w = [R keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) { return [b compare:a]; }]; return w.count>5?[w subarrayWithRange:NSMakeRange(0,5)]:w; }
 static int split(NSData *d, Str *out) { // points -> strokes in millimetres; release out[0].p when done
