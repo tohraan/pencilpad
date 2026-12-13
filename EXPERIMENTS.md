@@ -21,3 +21,16 @@ Known causes left: f/d, k/b/x, y/g, e/a mix-ups (only 2 training examples per le
 Next: session 2, rerun rounds 1, 5 and 6 with ses=1,2; then split run-together strokes; then capitals, digits, punctuation.
 Export a session: `./PencilPad --strokes practice/session-N.csv > data/sN.csv`, and with `HC=0 TC=0 TURN=0` in front to `data/sN-notrim.csv`. **Session 1 cannot be exported again:** its raw readings were overwritten on 2026-12-13 when a check was run on the real file. Its strokes are safe in `data/s1.csv` and `data/s1-notrim.csv` (read-only, copies in `data/backup`).
 After a new session: export both files, `python3 loop.py "name" ses=1,2`, `python3 export.py 1,2`, `python3 parity.py 2`, `../build.sh`.
+
+# Ink over any app (Ink.h)
+Replay check: `./PencilPad --inktest practice/session-N.csv [sheet.png]`. Plays a recording through the live path, finger included.
+
+| Round | Change | Result | Decision |
+|---|---|---|---|
+| 1 | show the untrimmed stroke if trimming left under 80% of it | lead-in lines back on l, i, j, n, x | reject |
+| 2 | always the trimmed stroke | clean, but two d lost the bowl, one y its arm | reject |
+| 3 | untrimmed only if the trimmed-off start is over 8.5 mm and bends (length over 1.4 x its span) | d, q, y restored, few stray hooks | keep |
+| 4 | finger must land on an empty trackpad and not slide 4 mm | session 2: 5 of 15 letters got no ink | reject |
+| 5 | finger may land as another touch lifts, and may slide until it rests for 0.12 s | 15 of 15 letters have ink; 37,853 normal touch readings triggered nothing | keep |
+
+Rounds 1-3 were judged by eye on session 1. `--learntest` writes a made-up session, so it now refuses a file that exists.
