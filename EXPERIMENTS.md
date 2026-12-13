@@ -10,9 +10,14 @@ Session 1 only. Letters: 78, each scored by a model that never saw that round of
 | 4 | strokes used per letter (on untrimmed) | 75% | 91% | 2, 1, 2 | keep |
 | 5 | read trimmed and untrimmed together | 85% | 96% | 4, 5, 4 | **best so far** |
 | 6 | trimmed only, rest as round 5 | 84% | 97% | 3, 4, 3 | reject |
+| 7 | three networks vote (bundled with cheap unknown words) | 88% | 97% | 3, 1, 2 | keep voting, reject cheap unknown words |
+| 8 | voting, unknown words costly | 88% | 97% | 4, 4, 3 | keep |
+| 9 | word frequency counts more (0.35 to 0.85-1.0) | 88% | 97% | 7, 6, 6 | keep |
+| 10 | word list filtered by the Mac spell checker | 88% | 97% | 6, 7, 6 at 0.85 (8 in top three) | **best so far**, now the default in model.py |
 
-Best: `python3 loop.py "name" per=300 view=both junk=4000 gp=1`
-Caveat: rounds 2-6 were chosen on the same 10 words, so expect some of the word gain to shrink on new writing.
+Best: `python3 loop.py "name"` (defaults in model.py)
+Caveat: rounds 2-10 were chosen on the same 10 words, so expect some of the word gain to shrink on new writing.
 Known causes left: f/d, k/b/x, y/g, e/a mix-ups (only 2 training examples per letter in each test); "work" was recorded as 2 strokes, so letters ran together.
-Next: session 2, rerun rounds 1, 5 and 6 with ses=1,2; then split run-together strokes; then model.h, the app and typing.
+Next: session 2, rerun rounds 1, 5 and 6 with ses=1,2; then split run-together strokes; then capitals, digits, punctuation.
 Export a session: `./PencilPad --strokes practice/session-N.csv > data/sN.csv`, and with `HC=0 TC=0 TURN=0` in front to `data/sN-notrim.csv`.
+After a new session: export both files, `python3 loop.py "name" ses=1,2`, `python3 export.py 1,2`, `python3 parity.py 2`, `../build.sh`.
