@@ -59,7 +59,8 @@ static int strokes(Pad *pad, const char *path) { if (strstr(path,"locked") && !g
   fclose(f); for (NSNumber *k in [out.allKeys sortedArrayUsingSelector:@selector(compare:)]) fputs([out[k] UTF8String],stdout); return 0; }
 
 static int learnTest(Pad *pad, const char *path) { // pretend to write every item, lifting the finger mid-item, quitting half way and going back once
-  double t = 1000; int bad = 0; remove(path); ls = 0; pad->log = fopen(path,"a"); [pad learnTo:0];
+  if (!access(path,F_OK)) { fputs("this check writes a made-up session: give it a file that does not exist yet\n",stderr); return 1; }
+  double t = 1000; int bad = 0; ls = 0; pad->log = fopen(path,"a"); [pad learnTo:0];
   #define RUN(n,X,Y,P) for (int u=0;u<(n);u++) { double g=150, p=(P), x=(X), y=(Y); [pad forceX:(x*p+.92*g)/(p+g) y:(y*p+.1*g)/(p+g) f:p+g t:t+=1/120.]; pad->clk = t; [pad learnAt:t]; }
   #define LAND { [pad touchN:1 x:.92 y:.1 size:1 t:t]; RUN(60,0,0,0) }
   #define LEG(x0,y0,x1,y1) RUN(50,x0+(x1-x0)*u/49.,y0+(y1-y0)*u/49.,80)

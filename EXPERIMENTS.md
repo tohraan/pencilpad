@@ -19,5 +19,5 @@ Best: `python3 loop.py "name"` (defaults in model.py)
 Caveat: rounds 2-10 were chosen on the same 10 words, so expect some of the word gain to shrink on new writing.
 Known causes left: f/d, k/b/x, y/g, e/a mix-ups (only 2 training examples per letter in each test); "work" was recorded as 2 strokes, so letters ran together.
 Next: session 2, rerun rounds 1, 5 and 6 with ses=1,2; then split run-together strokes; then capitals, digits, punctuation.
-Export a session: `./PencilPad --strokes practice/session-N.csv > data/sN.csv`, and with `HC=0 TC=0 TURN=0` in front to `data/sN-notrim.csv`.
+Export a session: `./PencilPad --strokes practice/session-N.csv > data/sN.csv`, and with `HC=0 TC=0 TURN=0` in front to `data/sN-notrim.csv`. **Session 1 cannot be exported again:** its raw readings were overwritten on 2026-12-13 when a check was run on the real file. Its strokes are safe in `data/s1.csv` and `data/s1-notrim.csv` (read-only, copies in `data/backup`).
 After a new session: export both files, `python3 loop.py "name" ses=1,2`, `python3 export.py 1,2`, `python3 parity.py 2`, `../build.sh`.

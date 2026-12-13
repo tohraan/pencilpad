@@ -187,10 +187,12 @@ static void drawInk(NSData *pts, CGFloat ox, CGFloat oy, CGFloat W, CGFloat H, C
 static Pad *pad; static NSPanel *strip; static BOOL writing;
 static void readItem(Pad *pad, NSMutableString *o, int i, const char *w) { static double G[MAXS][MAXG+1][26]; NSArray *r = readWord(pad->pts,pad->full,NO,G); [o appendFormat:@"%d,%s,%@,",i,w,[r componentsJoinedByString:@" "]];
   for (int k=0;k<26;k++) [o appendFormat:@"%.4f ",G[0][1][k]]; [o appendString:@"\n"]; }
+static void fingerAt(int n, double x, double y, double t); static void pressAt(double f, double t);
 static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x = n?t[0].x:0, y = n?t[0].y:0, s = n?t[0].size:0, now = CFAbsoluteTimeGetCurrent();
-  dispatch_async(dispatch_get_main_queue(),^{ if (strip && !writing) return; [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
+  static int last; if (strip && writing && last!=1 && n==1 && CORNER(x,y) && setClick) setClick(trackpad,false); last = n;   // at once, before the finger presses hard enough to click
+  dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = CFAbsoluteTimeGetCurrent();
-  dispatch_async(dispatch_get_main_queue(),^{ if (strip && !writing) return; [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
+  dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; pressAt(k.force,now); } [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
 
 static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
 void filmLog(const char *s) { [pad mark:s]; }
@@ -251,6 +253,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>2 && !strcmp(argv[1],"--strokes")) return strokes(pad,argv[2]);
   if (argc>2 && !strcmp(argv[1],"--read")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } reading = YES; return strokes(pad,argv[2]); }
   if (argc>2 && !strcmp(argv[1],"--typetest")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } loadHand([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent]); return typeTest(pad,argv[2],argc>3?argv[3]:NULL); }
+  if (argc>2 && !strcmp(argv[1],"--inktest")) return inkTest(argv[2],argc>3?argv[3]:NULL);
   if (argc>2 && !strcmp(argv[1],"--learntest")) { int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?26*PER+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);

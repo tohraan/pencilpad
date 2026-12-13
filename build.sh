@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the PencilPad tool and, when a model has been exported, PencilPad.app
-cd "$(dirname "$0")" && clang -fobjc-arc -O2 -w PencilPad.m Film.m -framework Cocoa -framework Carbon -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreImage -framework QuartzCore -framework IOKit -o PencilPad.new && mv PencilPad.new PencilPad || exit 1
+cd "$(dirname "$0")" && clang -fobjc-arc -O2 -w PencilPad.m Film.m -framework Cocoa -framework Carbon -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreImage -framework QuartzCore -framework IOKit -framework ServiceManagement -o PencilPad.new && mv PencilPad.new PencilPad || exit 1
 [ -f model.bin ] && [ -f hand.txt ] || { echo "no model yet: tool only"; exit 0; }
 A=PencilPad.app/Contents; rm -rf PencilPad.app; mkdir -p $A/MacOS $A/Resources; cp PencilPad $A/MacOS/; cp model.bin words.txt hand.txt $A/Resources/
 cat > $A/Info.plist <<'P'
