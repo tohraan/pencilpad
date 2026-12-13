@@ -1,0 +1,11 @@
+# personal recordings and everything derived from them stay on this Mac
+logs/
+practice/
+data/
+*.mov
+*.png
+/PencilPad
+*.new
+*.app/
+__pycache__/
+.DS_Store

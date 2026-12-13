@@ -1,0 +1,256 @@
+// Draw on the MacBook trackpad with any stylus, using the trackpad's force centroid (where the push is centred).
+// Read-only use of Apple's private MultitouchSupport. Posts no system events.
+// Switches the trackpad's own click off while open and back on at quit. After a crash: ./PencilPad --clickon
+// Build: ./build.sh
+#import <Cocoa/Cocoa.h>
+#include <dlfcn.h>
+#include <stdbool.h>
+BOOL filmOpen(NSView *pad, NSString *dir); void filmKey(unichar c); void filmClose(void); void filmInk(void); NSString *filmStatus(void); // Film.m
+static void *trackpad; static int (*setClick)(void*,bool); static bool (*getClick)(void*);
+static void clickOn(void) { if (trackpad && setClick) setClick(trackpad,true); }
+typedef struct { int32_t frame, pad; double ts; float nx, ny, xmm, ymm, force; } Centroid;
+typedef struct { int32_t frame; double ts; int32_t path, state, finger, hand; float x, y, vx, vy, size; int32_t z; float angle, major, minor; float mm[4]; int32_t u[2]; float density; } Touch;
+typedef struct { CGFloat x, y, f; BOOL start; CGFloat rx, ry; double t; } Pt; // smoothed, then raw position
+
+typedef struct { const char *name, *text; double secs; CGFloat x, y; int shape; } Step; // shape: 0 none 1 dot 2 line 3 circle
+static Step steps[] = {
+  {"ready","Get ready: everything off the trackpad",4,0,0,0},
+  {"hold_alone","Pencil only: press in the middle and HOLD STILL",5,.5,.5,1}, {"lift1","Lift the Pencil",2,0,0,0},
+  {"finger","Now rest one finger of your other hand in the corner, very lightly. Leave it there",5,.92,.1,1},
+  {"f_hold","Finger stays. Press the Pencil in the middle and HOLD STILL",5,.5,.5,1}, {"f_lift1","Lift only the Pencil",2,0,0,0},
+  {"f_line","Finger stays. ONE slow line, left to right",6,0,0,2}, {"f_lift2","Lift only the Pencil",2,0,0,0},
+  {"f_circle","Finger stays. ONE slow circle, without lifting",8,0,0,3}, {"f_lift3","Lift only the Pencil",2,0,0,0},
+  {"f_scribble","Finger stays. Scribble without lifting",8,0,0,0} };
+static const int nSteps = sizeof steps/sizeof *steps;
+
+#define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
+#define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
+#define GAP MAX(0.07,3.2*dt) // a stroke only ends after this long without a usable reading (longer when the trackpad is in slow mode)
+@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; } @end
+static int cmpD(const void*, const void*);
+#include "Trace.h"
+#define TRACING (tr>=0 && tr<nTasks)
+@implementation Pad
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)mouseDown:(NSEvent*)e {}
+- (void)clear { pts = [NSMutableData data]; raw = [NSMutableData data]; total = off = 0; down = NO; lastT = pt = -1; hasEnd = NO; if (!ink) ink = 40; self.needsDisplay = YES; }
+- (void)mark:(const char*)s { if (log) { fprintf(log,"%.4f,P,%s,,,\n",CFAbsoluteTimeGetCurrent(),s); fflush(log); } }
+- (void)keyDown:(NSEvent*)e {
+  unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
+  if (tr>=0 && c!='q' && c!='k') { if (c==127) { [self clear]; [self mark:"trace_redo"]; } else if (c==13 && TRACING) { [self mark:"trace_skip"]; [self traceTo:tr+1]; } return; }
+  if (c=='c') { if (!pts.length) { words = [NSMutableArray array]; cx = 20; row = 0; } [self clear]; [self mark:"clear"]; }
+  else if (c=='p' && PG) { page = !page; [self mark:page?"page_on":"page_off"]; } else if (c==13 && PG) { [self commit]; cx = 20; row++; }
+  else if (c==127 && PG) { if (pts.length) [self clear]; else if (words.count) { NSArray *q = words.lastObject; cx = [q[5] doubleValue]; row = [q[2] intValue]; [words removeLastObject]; } }
+  else if (c=='h') hex = !hex; else if (c=='d') dots = !dots; else if (c=='[') ink = MAX(20,ink-5); else if (c==']') ink = MIN(120,ink+5); else if (c=='q') [NSApp terminate:nil];
+  else if (c=='k' && setClick && getClick) { setClick(trackpad,!getClick(trackpad)); printf("trackpad click is %s\n",getClick(trackpad)?"ON":"OFF"); fflush(stdout); [self mark:getClick(trackpad)?"click_on":"click_off"]; }
+  else if (c=='r'||c=='v'||c=='f') filmKey(c);
+  else if (c==' ') { [self clear]; step = 0; stepEnd = CFAbsoluteTimeGetCurrent()+steps[0].secs; [self mark:steps[0].name]; } }
+- (void)tick { double now = clk = CFAbsoluteTimeGetCurrent();
+  if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; } }
+  if (down && now-lastT>GAP) [self finish];
+  if (down) filmInk(); [self pageAt:now]; [self traceAt:now];
+  static double next; if (trackpad && getClick && now>next) { next = now+1; if (getClick(trackpad)) { [self mark:"click_is_on"]; } else [self mark:"click_is_off"]; }
+  self.needsDisplay = YES; }
+- (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
+  if (log) fprintf(log,"%.4f,T,%d,%.4f,%.4f,%.3f\n",t,n,x,y,s);
+  if (n==0 && touches) liftT = t; touches = n;
+  if (n!=1 || hypot((x-qx)*143,(y-qy)*85)>.15) { stillT = t; qx = x; qy = y; }
+  // A touch outside the bottom corners is the writing hand. Its weight swamps the Pencil, so never use it as the resting finger.
+  hand = n>1 || (n==1 && !CORNER(x,y));
+  if (n==1 && hand) { [self finish]; anchor = NO; based = NO; return; }
+  if (n==1) { if (!anchor || hypot((x-ax)*1.68,y-ay)>.08) { based = NO; [self finish]; } anchor = YES; ax = x; ay = y; }
+  else if (n==0) { if (anchor) [self finish]; anchor = NO; based = NO; }
+  else [self finish]; }                        // two or more touches: hand on the pad, so pause the ink
+// The Pencil's push = this reading minus the reading from when only the finger was down. Subtracting the whole
+// reading (not just the finger's weight) also cancels any wrong zero the trackpad has picked up.
+- (void)forceX:(double)x y:(double)y f:(double)f t:(double)t {
+  if (log) fprintf(log,"%.4f,F,%.4f,%.4f,%.1f,\n",t,x,y,f);
+  if (t-prevF<.06) dt = dt ? dt*.8+(t-prevF)*.2 : t-prevF; prevF = t;   // the pad drops from ~120 to ~30 readings/s once the finger is still for ~4 s
+  clk = t; if (down && t-lastT>GAP) [self finish];
+  // The trackpad's own click: force freezes for ~3 readings while the motor fires and the position jumps. Skip ~55 ms and let the curve bridge it.
+  BOOL click = f>=30 && f==f1 && (fabs(f1-f2)>=8 || hypot((x-x1)*143,(y-y1)*85)>3); f2 = f1; f1 = f; x1 = x; y1 = y;
+  if (click && !noFilter && t>=blank) { blank = t+.055; clicks++; }
+  if (t<blank) { if (down) lastT = t; return; }
+  if (hand) return;
+  double mx = x*f, my = y*f, p = f;
+  if (anchor) { if (!based) { b0 = f; bx = mx; by = my; based = YES; } p = f-b0; x = (mx-bx)/p; y = (my-by)/p; }
+  BOOL strong = p>=18, ok = strong && !(anchor && hypot((x-ax)*1.68,y-ay)<.16);
+  if (ok) { total++; double m = TRACING?.3:.05; if (x<-m||x>1+m||y<-m||y>1+m) { off++; ok = NO; } }
+  if (!ok) { if (anchor && !down) { double away = hypot(((mx-bx)-ax*p)*1.68,(my-by)-ay*p); // push that did not come from where the finger is
+    double k = p>0 && away>2.5 ? .005 : strong?.3:.1;       // so a slow Pencil press is not learned as finger weight
+    b0 += k*(f-b0); bx += k*(mx-bx); by += k*(my-by); } return; }
+  double n120 = MAX(1,MIN(6,(t-pt)*120)), pa = t-pt<.15?1-pow(.75,n120):1; px += pa*(x-px); py += pa*(y-py); pt = t;   // live pointer follows any press
+  if (!down && p<ink) return;                  // light press: move the pointer, leave no ink
+  Pt r = {x,y,p,NO}; [raw appendBytes:&r length:sizeof r];
+  double a = 1-pow(1-(.15+.5*MIN(1,p/100)),MAX(1,MIN(6,(t-lastT)*120))); BOOL st = !down;
+  if (st) { sx = x; sy = y; } else { sx += a*(x-sx); sy += a*(y-sy); }
+  down = YES; lastT = inkT = t; Pt q = {sx,sy,p,st,x,y,t}; [pts appendBytes:&q length:sizeof q]; }
+// While the Pencil lands or lifts, a small change in finger weight drags the position straight along the line to the finger.
+- (BOOL)tail:(Pt)u to:(Pt)v { double dx=(v.rx-u.rx)*1.68, dy=v.ry-u.ry, gx=(ax-u.rx)*1.68, gy=ay-u.ry, L=hypot(dx,dy), G=hypot(gx,gy);
+  return L>.012 && (dx*gx+dy*gy)/(L*G)>.8; }
+static int cmpD(const void *a, const void *b) { double d = *(double*)a-*(double*)b; return d<0?-1:d>0; }
+static BOOL far(Pt a, Pt b) { return b.t-a.t<.02 && hypot((b.rx-a.rx)*143,(b.ry-a.ry)*85)>6; }
+static double LEAD = 20; // mm: a longer lead-in is a real line, such as the first leg of a v
+static double TURN = 45, HT = .7; // degrees; push below this share of the usual counts as a lead-in. Tuned on the traced run of 2026-12-13
+static double HC = .5, TC = .4; // how much of the usual push a stroke needs before its start / end counts as writing
+- (void)finish {                               // trim the weak, unreliable readings where the Pencil lands and lifts
+  if (!down) return; down = NO; long n = pts.length/sizeof(Pt), s = n-1; Pt *p = pts.mutableBytes; while (s>0 && !p[s].start) s--;
+  long m = n-s; double *v = malloc(m*sizeof *v); for (long i=0;i<m;i++) v[i] = p[s+i].f; qsort(v,m,sizeof *v,cmpD); double peak = v[(long)(.7*m)], cut = HC*peak, cutE = TC*peak; free(v);
+  long i = s, j = n; while (i<j && p[i].f<cut) i++; while (j>i && p[j-1].f<cutE) j--;
+  BOOL slow = m>1 && (p[n-1].t-p[s].t)/(m-1)>.02; long k = slow?1:4;
+  if (anchor) { while (j-i>k && p[j-1].f<.95*peak && [self tail:p[j-1-k] to:p[j-1]]) j--; while (j-i>k && p[i].f<.95*peak && [self tail:p[i+k] to:p[i]]) i++; }
+  if (TURN>0) { // aiming slide: a light lead-in that then turns a corner into the real stroke
+    long a = i; while (a<j-1 && p[a].f<HT*peak) a++; long b = a; while (b<j-1 && hypot((p[b].x-p[a].x)*143,(p[b].y-p[a].y)*85)<6) b++;
+    double ux=(p[a].x-p[i].x)*143, uy=(p[a].y-p[i].y)*85, vx=(p[b].x-p[a].x)*143, vy=(p[b].y-p[a].y)*85, U=hypot(ux,uy), V=hypot(vx,vy);
+    if (a>i && U>3 && U<LEAD && V>3 && (ux*vx+uy*vy)/(U*V)<cos(TURN*M_PI/180)) i = a; }
+  for (long q=MIN(i+6,j-1);q>i;q--) if (far(p[q-1],p[q])) { i = q; break; }      // a jump just after landing or just before lifting is not writing
+  for (long q=MAX(j-6,i+1);q<j;q++) if (far(p[q-1],p[q])) { j = q; break; }
+  if (j-i<(slow?2:5)) { pts.length = s*sizeof(Pt); return; }
+  memmove(p+s,p+i,(j-i)*sizeof(Pt)); p[s].start = YES; pts.length = (s+j-i)*sizeof(Pt);
+  hasEnd = YES; ex = p[s+j-i-1].x; ey = p[s+j-i-1].y; }
+- (void)hexes:(CGFloat)W h:(CGFloat)H {        // fill every hexagon the smoothed stroke passed through
+  const CGFloat R = 22, w = R*sqrt(3), v = R*1.5; NSMutableSet *hit = [NSMutableSet set]; const Pt *p = pts.bytes;
+  for (NSUInteger i=0;i<pts.length/sizeof(Pt);i++) { int k = (!i||p[i].start)?1:1+hypot((p[i].x-p[i-1].x)*W,(p[i].y-p[i-1].y)*H)/6;
+    for (int q=1;q<=k;q++) { CGFloat u = k==1?1:(CGFloat)q/k, X = (i?p[i-1].x+(p[i].x-p[i-1].x)*u:p[i].x)*W, Y = (i?p[i-1].y+(p[i].y-p[i-1].y)*u:p[i].y)*H;
+      if (k==1) { X = p[i].x*W; Y = p[i].y*H; }
+      int br=0,bc=0; CGFloat bd=1e9; for (int r=(int)floor(Y/v)-1;r<=(int)floor(Y/v)+2;r++) { CGFloat o=(r&1)?w/2:0; int c=(int)round((X-o)/w); CGFloat d=hypot(c*w+o-X,r*v-Y); if (d<bd) {bd=d;br=r;bc=c;} }
+      [hit addObject:@(br*1000+bc+500)]; } }
+  for (int r=0;r*v<=H+R;r++) for (int c=0;c*w<=W+w;c++) { NSBezierPath *b = [NSBezierPath bezierPath]; CGFloat X=c*w+((r&1)?w/2:0), Y=r*v;
+    for (int k=0;k<6;k++) { NSPoint q = NSMakePoint(X+R*sin(k*M_PI/3),Y+R*cos(k*M_PI/3)); k?[b lineToPoint:q]:[b moveToPoint:q]; } [b closePath];
+    if ([hit containsObject:@(r*1000+c+500)]) { [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:.35] setFill]; [b fill]; }
+    [[NSColor colorWithWhite:.88 alpha:1] setStroke]; [b stroke]; } }
+static void drawPlain(NSData *g, CGFloat W, CGFloat H) { const Pt *p = g.bytes; NSBezierPath *b = [NSBezierPath bezierPath]; b.lineWidth = 12; b.lineCapStyle = NSLineCapStyleRound; b.lineJoinStyle = NSLineJoinStyleRound;
+  for (long i=0;i<(long)(g.length/sizeof(Pt));i++) { NSPoint a = NSMakePoint(p[i].x*W,p[i].y*H); p[i].start||!i?[b moveToPoint:a]:[b lineToPoint:a]; } [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:1] setStroke]; [b stroke]; }
+static void drawInk(NSData *pts, CGFloat ox, CGFloat oy, CGFloat W, CGFloat H, CGFloat thick) {
+  [NSColor.blackColor setStroke]; const Pt *p = pts.bytes; NSUInteger N = pts.length/sizeof(Pt);
+  #define AT(i) NSMakePoint(ox+p[i].x*W,oy+p[i].y*H)
+  for (NSUInteger i=1;i<N;i++) if (!p[i].start) { NSBezierPath *b = [NSBezierPath bezierPath]; b.lineCapStyle = NSLineCapStyleRound; b.lineWidth = (1.5+MIN(p[i].f,200)/25)*thick;
+    NSPoint A = AT(i-1), B = AT(i), Z = p[i-1].start?A:AT(i-2), C = (i+1<N&&!p[i+1].start)?AT(i+1):B; // Catmull-Rom through the points
+    [b moveToPoint:A]; [b curveToPoint:B controlPoint1:NSMakePoint(A.x+(B.x-Z.x)/6,A.y+(B.y-Z.y)/6) controlPoint2:NSMakePoint(B.x-(C.x-A.x)/6,B.y-(C.y-A.y)/6)]; [b stroke]; } }
+// Write big, show small: lifting the resting finger finishes the word and sets it on the page at about a third of its size.
+#define ROW 76
+- (void)commit { long N = pts.length/sizeof(Pt); if (!N) return; const Pt *p = pts.bytes; CGFloat W = self.bounds.size.width, H = self.bounds.size.height-70-PG, x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;
+  for (long i=0;i<N;i++) { x0=MIN(x0,p[i].x*W); x1=MAX(x1,p[i].x*W); y0=MIN(y0,p[i].y*H); y1=MAX(y1,p[i].y*H); }
+  CGFloat k = MIN(.3,(ROW-12)/MAX(1,y1-y0)), w = (x1-x0)*k; if (cx>20 && cx+w>W-20) { cx = 20; row++; }
+  [words addObject:@[[pts copy],@(cx-x0*k),@(row),@(-(y0+y1)/2*k),@(k),@(cx)]]; cx += w+18; [self clear]; [self mark:"word"]; }
+- (void)traceTo:(int)i { tr = i; [self clear]; [self mark:i<nTasks?[NSString stringWithFormat:@"trace_%d",i].UTF8String:"trace_end"]; }
+- (void)traceAt:(double)t { if (!TRACING || down || !pts.length) return; const Pt *p = pts.bytes; long n = pts.length/sizeof(Pt);
+  if (isPress(tr)) { if (t-inkT<.25) return; if (p[n-1].t-p[0].t<.3) { [self clear]; [self mark:"trace_redo"]; return; } }
+  else if (touches || t-liftT<.35 || t-inkT<(liftT>inkT?.35:2)) return;
+  [self mark:"trace_ok"]; [self traceTo:tr+1]; }
+- (void)pageAt:(double)t { if (page && step<0 && !down && pts.length && ((touches==0 && t-liftT>.35 && t-inkT>.35 && (liftT>inkT || t-inkT>2)))) [self commit]; }
+- (void)drawPage:(CGFloat)y0 { CGFloat W = self.bounds.size.width; int rows = PG/ROW, top = MAX(0,row-rows+1);
+  [[NSColor colorWithWhite:.97 alpha:1] setFill]; NSRectFill(NSMakeRect(0,y0,W,PG));
+  for (int i=0;i<rows;i++) { [[NSColor colorWithRed:.6 green:.75 blue:1 alpha:.6] setFill]; NSRectFill(NSMakeRect(20,y0+PG-(i+1)*ROW,W-40,1)); }
+  for (NSArray *q in words) { int n = [q[2] intValue]-top; if (n<0) continue; CGFloat k = [q[4] doubleValue]; drawInk(q[0],[q[1] doubleValue],y0+PG-(n+.5)*ROW+[q[3] doubleValue],W*k,(self.bounds.size.height-70-PG)*k,MAX(.4,k)); }
+  [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:1] setFill]; NSRectFill(NSMakeRect(cx,y0+PG-(row-top+1)*ROW+12,2,ROW-24)); }
+- (void)text:(NSString*)s at:(CGFloat)y size:(CGFloat)z { NSDictionary *a = @{NSFontAttributeName:[NSFont systemFontOfSize:z weight:NSFontWeightMedium],NSForegroundColorAttributeName:NSColor.blackColor};
+  NSSize w = [s sizeWithAttributes:a]; [s drawAtPoint:NSMakePoint((self.bounds.size.width-w.width)/2,y) withAttributes:a]; }
+- (void)drawRect:(NSRect)d {
+  [NSColor.whiteColor setFill]; NSRectFill(self.bounds); CGFloat W = self.bounds.size.width, H = self.bounds.size.height-70-PG;
+  if (PG) [self drawPage:H+70];
+  if (hex) { [NSGraphicsContext saveGraphicsState]; NSRectClip(NSMakeRect(0,0,W,H)); [self hexes:W h:H]; [NSGraphicsContext restoreGraphicsState]; }
+  [[NSColor colorWithWhite:.8 alpha:1] setStroke]; [NSBezierPath strokeRect:NSMakeRect(1,1,W-2,H)];
+  if (step>=0) { Step s = steps[step]; [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:.45] set]; NSBezierPath *g = [NSBezierPath bezierPath]; g.lineWidth = 5;
+    if (s.shape==1) [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(s.x*W-18,s.y*H-18,36,36)] fill];
+    if (s.shape==2) { [g moveToPoint:NSMakePoint(.1*W,.5*H)]; [g lineToPoint:NSMakePoint(.9*W,.5*H)]; [g stroke]; }
+    if (s.shape==3) { [g appendBezierPathWithOvalInRect:NSMakeRect(.5*W-.35*H,.15*H,.7*H,.7*H)]; [g stroke]; } }
+  [[NSColor colorWithRed:1 green:.4 blue:.2 alpha:.35] setFill]; const Pt *r = raw.bytes;
+  if (dots) for (NSUInteger i=0;i<raw.length/sizeof(Pt);i++) [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(r[i].x*W-2,r[i].y*H-2,4,4)] fill];
+  if (TRACING && !isPress(tr)) { [NSGraphicsContext saveGraphicsState]; CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext,.22); CGContextBeginTransparencyLayer(NSGraphicsContext.currentContext.CGContext,NULL);
+    drawPlain(guide(tr),W,H); CGContextEndTransparencyLayer(NSGraphicsContext.currentContext.CGContext); [NSGraphicsContext restoreGraphicsState]; }
+  BOOL blind = TRACING && isPress(tr); if (!blind) drawInk(pts,0,0,W,H,1);   // no ink or pointer during the eyes-on-trackpad presses
+  if (hasEnd && !down && !blind) { NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(ex*W-9,ey*H-9,18,18)]; o.lineWidth = 3; [[NSColor colorWithRed:.95 green:.25 blue:.15 alpha:1] setStroke]; [o stroke]; }
+  if (clk-pt<.12 && !blind) { CGFloat X = px*W, Y = py*H; [NSGraphicsContext saveGraphicsState]; NSRectClip(NSMakeRect(0,0,W,H));
+    [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:.35] setFill]; NSRectFillUsingOperation(NSMakeRect(X-.5,0,1,H),NSCompositingOperationSourceOver); NSRectFillUsingOperation(NSMakeRect(0,Y-.5,W,1),NSCompositingOperationSourceOver);
+    [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:1] set]; NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(X-8,Y-8,16,16)]; o.lineWidth = 3; down?[o fill]:[o stroke]; [NSGraphicsContext restoreGraphicsState]; }
+  if (!anchor) { [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:.08] setFill]; NSRectFillUsingOperation(NSMakeRect(0,0,.22*W,.35*H),NSCompositingOperationSourceOver); NSRectFillUsingOperation(NSMakeRect(.75*W,0,.25*W,.35*H),NSCompositingOperationSourceOver); }
+  if (anchor) { CGFloat X = ax<.5?14:W-34, h = .3*H, v = MIN(1,b0/220)*h; [[NSColor colorWithWhite:.9 alpha:1] setFill]; NSRectFill(NSMakeRect(X,12,20,h));
+    [(b0<FIRM?[NSColor colorWithRed:.95 green:.55 blue:.1 alpha:1]:[NSColor colorWithRed:.15 green:.65 blue:.3 alpha:1]) setFill]; NSRectFill(NSMakeRect(X,12,20,v)); [NSColor.blackColor setFill]; NSRectFill(NSMakeRect(X-4,12+FIRM/220.*h,28,2)); }
+  NSString *fs = filmStatus(); BOOL roll = anchor && clk-stillT>2.5; if (TRACING && roll) [self text:@"Roll your resting finger a tiny bit" at:14 size:18];
+  NSString *m = tr>=nTasks ? @"ALL DONE, saved. Press Q to quit" : hand ? @"INK PAUSED: your writing hand is touching the trackpad" : TRACING ? [NSString stringWithFormat:@"%d of %d: %s",tr+1-FIRST,nTasks-FIRST,tasks[tr].text] : step<0 && roll ? @"Roll your resting finger a tiny bit: keeps the trackpad fast" : step==-1 && page ? (pts.length ? @"Lift your resting finger to finish the word" : @"Press a finger FIRMLY in a bottom corner until the bar is green, then write ONE BIG word") : step==-1 ? @"Press a finger FIRMLY in a bottom corner until the bar is green. Pencil: light to aim, harder to draw" : step==-2 ? @"Test saved. Rest a finger in a corner and draw freely, or press Q to quit"
+    : [NSString stringWithFormat:@"%s  (%.0f)",steps[step].text,ceil(stepEnd-CFAbsoluteTimeGetCurrent())];
+  [self text:m at:H+32 size:20];
+  if (fs) [self text:fs at:H-34 size:20];
+  if (tr>=0) { [self text:[NSString stringWithFormat:@"%@    Delete do this one again    Return skip    Q quit",anchor?(b0<FIRM?@"PRESS YOUR RESTING FINGER FIRMER":@"FINGER ON"):@"REST A FINGER IN A BOTTOM CORNER"] at:H+10 size:12]; return; }
+  [self text:[NSString stringWithFormat:@"%@    C clear   [ ] ink firmness: %.0f   H hexagons   D raw dots   Space guided test%@   Q quit",anchor?(b0<FIRM?@"PRESS YOUR RESTING FINGER FIRMER":dt>.02?@"SLOW MODE: wiggle your resting finger":@"FINGER ON"):@"no finger",ink,PG?@"   Delete undo word   Return new line   P page on/off":@""] at:H+10 size:12]; }
+@end
+
+static Pad *pad;
+static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x = n?t[0].x:0, y = n?t[0].y:0, s = n?t[0].size:0, now = CFAbsoluteTimeGetCurrent();
+  dispatch_async(dispatch_get_main_queue(),^{ [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
+static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = CFAbsoluteTimeGetCurrent();
+  dispatch_async(dispatch_get_main_queue(),^{ [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
+
+static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
+void filmLog(const char *s) { [pad mark:s]; }
+
+int main(int argc, char **argv) { @autoreleasepool {
+  [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
+  pad = [[Pad alloc] initWithFrame:NSMakeRect(0,0,1000,666)]; pad->step = pad->tr = -1; [pad clear]; if (getenv("HC")) HC = atof(getenv("HC")); if (getenv("TC")) TC = atof(getenv("TC")); if (getenv("TURN")) TURN = atof(getenv("TURN")); if (getenv("LEAD")) LEAD = atof(getenv("LEAD")); if (getenv("HT")) HT = atof(getenv("HT"));
+  if (argc>2 && !strcmp(argv[1],"--selftest")) { // synthetic circle alone, then the same circle mixed with a finger at (.9,.12)
+    for (int pass=0;pass<3;pass++) { double worst = 0, t = 0; [pad clear]; [pad touchN:0 x:0 y:0 size:0 t:0];
+      if (pass) { [pad touchN:1 x:.9 y:.12 size:.5 t:0]; for (int i=0;i<90;i++) [pad forceX:.9 y:.12 f:MIN(30,i*4) t:t+=1/120.]; }
+      [pad finish]; long early = pad->pts.length;
+      for (int i=0;i<=400;i++) { double a=i*M_PI/200, x=.5+.2*cos(a), y=.5+.33*sin(a), P=MIN(60,10+i*8), G=pass?30:0; t += 1/120.;
+        if (pass==2 && i%50>45) { [pad forceX:.498 y:.491 f:5 t:t]; continue; }   // four bad readings in a row
+        [pad forceX:(x*P+.9*G)/(P+G) y:(y*P+.12*G)/(P+G) f:P+G t:t];
+        if (pad->raw.length) { const Pt *r = (const Pt*)pad->raw.bytes+pad->raw.length/sizeof(Pt)-1; worst = MAX(worst,hypot(r->x-x,r->y-y)); } }
+      [pad finish]; int strokes = 0; const Pt *p = pad->pts.bytes; for (NSUInteger i=0;i<pad->pts.length/sizeof(Pt);i++) strokes += p[i].start;
+      printf("pass %d: strokes=%d kept=%lu dropped=%ld false_ink=%ld worst_error=%.3f\n",pass,strokes,pad->raw.length/sizeof(Pt),pad->off,early,worst); }
+    pad->hex = YES;
+    NSBitmapImageRep *b = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:b];
+    [[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[2]) atomically:YES]; return 0; }
+  if (argc>3 && !strcmp(argv[1],"--tracetest")) { // pretend to trace everything, shifted 3 mm right and 2 mm up; writes a log for --score, and a picture
+    pad->log = fopen(argv[2],"w"); double t = 1000; [pad traceTo:0];
+    for (int i=0;i<nTasks;i++) { NSData *g = isPress(i)?nil:dense(guide(i)), *q = isPress(i)?nil:guide(i); if (pad->tr!=i) { printf("stuck: wanted %d, at %d\n",i,pad->tr); return 1; }
+      [pad touchN:1 x:.92 y:.1 size:1 t:t]; for (int k=0;k<60;k++) [pad forceX:.92 y:.1 f:40 t:t+=1/120.];
+      const Pt *p = q.bytes; long n = isPress(i)?1:q.length/sizeof(Pt);
+      for (long a=0;a<n;) { long b = a+1; while (b<n && !p[b].start) b++; double X=0,Y=0; int rounds = isPress(i)?100:0;
+        for (long k=a;k<b||rounds>0;k++) { double tx = isPress(i)?tasks[i].x:p[k].x, ty = isPress(i)?tasks[i].y:p[k].y; int m = isPress(i)||k==a?10:1+hypot((tx-X)*MMX,(ty-Y)*MMY)/.8; double x0=X,y0=Y;
+          for (int u=1;u<=m;u++) { double x = (k==a||rounds?tx:x0+(tx-x0)*u/m)+3/MMX, y = (k==a||rounds?ty:y0+(ty-y0)*u/m)+2/MMY; [pad forceX:(x*60+.92*40)/100 y:(y*60+.1*40)/100 f:100 t:t+=1/120.]; } X=tx; Y=ty; if (rounds) { rounds-=10; if (rounds<=0) break; } }
+        for (int k=0;k<40;k++) { [pad forceX:.92 y:.1 f:40 t:t+=1/120.]; [pad traceAt:t]; } a = b; }
+      if (i==14) { NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; }
+      if (!isPress(i)) { [pad touchN:0 x:0 y:0 size:0 t:t]; [pad traceAt:t+=.5]; } }
+    printf("reached the end: %s\n",pad->tr==nTasks?"yes":"NO"); fclose(pad->log); return 0; }
+  if (argc>3 && !strcmp(argv[1],"--score")) { // recording.csv out.png: expected (blue) against actual (black), with distances
+    FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d; int i = -1; NSImage *sheet = [[NSImage alloc] initWithSize:NSMakeSize(1800,4*298)]; NSMutableDictionary *got = [NSMutableDictionary dictionary];
+    while (fgets(l,sizeof l,f)) { int k; if (sscanf(l,"%lf,P,trace_%d",&t,&k)==2) { i = k; pad->tr = i; [pad clear]; } else if (strstr(l,"trace_redo")) [pad clear]; else if (strstr(l,"trace_ok") && i>=0) { [pad finish]; score(i,pad->pts); got[@(i)] = [pad->pts copy]; i = -1; }
+      else if (strstr(l,"trace_skip") && i>=0) { printf("%-14s skipped\n",tasks[i].name); i = -1; }
+      else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
+    [sheet lockFocus]; [NSColor.whiteColor setFill]; NSRectFill(NSMakeRect(0,0,1800,1192)); int cell = 0;
+    for (int k=0;k<nTasks;k++) if (!isPress(k)||!k) { NSAffineTransform *m = [NSAffineTransform transform]; [m translateXBy:(cell%4)*450+10 yBy:1192-(cell/4+1)*298*1.3+20]; [NSGraphicsContext saveGraphicsState]; [m concat]; CGFloat w = 430, h = 256;
+      [[NSColor colorWithWhite:.8 alpha:1] setStroke]; [NSBezierPath strokeRect:NSMakeRect(0,0,w,h)]; [@(k?tasks[k].name:"presses: blue ring = real spot, black = reading") drawAtPoint:NSMakePoint(4,h+4) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:18]}];
+      if (k) { NSData *g = guide(k); [NSGraphicsContext saveGraphicsState]; CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext,.35); drawPlain(g,w,h); [NSGraphicsContext restoreGraphicsState]; if (got[@(k)]) drawInk(got[@(k)],0,0,w,h,.5); }
+      else for (int q=0;q<nTasks;q++) if (isPress(q)) { [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:1] setStroke]; NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(tasks[q].x*w-9,tasks[q].y*h-9,18,18)]; o.lineWidth = 3; [o stroke];
+        const Pt *p = [got[@(q)] bytes]; long n = [got[@(q)] length]/sizeof(Pt); [NSColor.blackColor setFill]; for (long z=0;z<n;z++) [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p[z].rx*w-2,p[z].ry*h-2,4,4)] fill]; }
+      [NSGraphicsContext restoreGraphicsState]; cell++; }
+    [sheet unlockFocus]; [[[NSBitmapImageRep imageRepWithData:sheet.TIFFRepresentation] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; return 0; }
+  if (argc>5 && !strcmp(argv[1],"--replay")) { // recording.csv out.png from to (CFAbsoluteTime)
+    if (getenv("PAGE")) openPage(); FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d, t0 = atof(argv[4]), t1 = atof(argv[5]);
+    pad->noFilter = getenv("NOFILTER")!=NULL; if (getenv("INK")) pad->ink = atof(getenv("INK"));
+    while (fgets(l,sizeof l,f)) { if ((t=atof(l))<t0||t>t1) continue;
+      if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; [pad pageAt:t]; }
+    [pad finish]; if (pad->page) { [pad commit]; printf("words %lu\n",pad->words.count); } const Pt *q = pad->pts.bytes; int jumps = 0, strokes = 0; for (long i=0;i<(long)(pad->pts.length/sizeof(Pt));i++) { if (q[i].start) strokes++;
+      else if (q[i].t-q[i-1].t<.02 && hypot((q[i].rx-q[i-1].rx)*143,(q[i].ry-q[i-1].ry)*85)>6) jumps++; }
+    printf("strokes %d, clicks filtered %d, jumps over 6 mm left in ink %d\n",strokes,pad->clicks,jumps); NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r];
+    [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; return 0; }
+  void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
+  void *(*mk)(void) = dlsym(h,"MTDeviceCreateDefault"); int (*go)(void*,int) = dlsym(h,"MTDeviceStart");
+  void (*rt)(void*,void*) = dlsym(h,"MTRegisterContactFrameCallback"); int (*rf)(void*,void*) = dlsym(h,"MTRegisterForceCentroidCallback");
+  void *dev = mk&&go&&rt&&rf ? mk() : NULL; if (!dev) { puts("trackpad not available"); return 1; }
+  trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
+  if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
+  NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
+  NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970];
+  pad->log = fopen(path.UTF8String,"w"); printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
+  rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
+  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (trace) [pad traceTo:FIRST]; else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+  w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n){ [NSApp terminate:nil]; }];
+  atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
+  for (int i=0;i<3;i++) { signal(sig[i],SIG_IGN); src[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sig[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(src[i],^{ [NSApp terminate:nil]; }); dispatch_resume(src[i]); }
+  if (setClick) setClick(dev,false); BOOL off = getClick && !getClick(dev); printf("trackpad click is %s\n",off?"OFF until you quit":"still ON"); fflush(stdout); [pad mark:off?"click_off":"click_on"];
+  if (argc>1 && !strcmp(argv[1],"--film") && filmOpen(pad,dir)) [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n){ filmClose(); }];
+  [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ [pad tick]; }];
+    [NSApp activateIgnoringOtherApps:YES]; [NSApp run]; } return 0; }
