@@ -30,6 +30,8 @@ static const int nSteps = sizeof steps/sizeof *steps;
 static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
+@interface Pad () - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
+#include "Learn.h"
 @implementation Pad
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)mouseDown:(NSEvent*)e {}
@@ -37,6 +39,7 @@ static int cmpD(const void*, const void*);
 - (void)mark:(const char*)s { if (log) { fprintf(log,"%.4f,P,%s,,,\n",CFAbsoluteTimeGetCurrent(),s); fflush(log); } }
 - (void)keyDown:(NSEvent*)e {
   unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
+  if (ls>=0) { [self learnKey:c]; return; }
   if (tr>=0 && c!='q' && c!='k') { if (c==127) { [self clear]; [self mark:"trace_redo"]; } else if (c==13 && TRACING) { [self mark:"trace_skip"]; [self traceTo:tr+1]; } return; }
   if (c=='c') { if (!pts.length) { words = [NSMutableArray array]; cx = 20; row = 0; } [self clear]; [self mark:"clear"]; }
   else if (c=='p' && PG) { page = !page; [self mark:page?"page_on":"page_off"]; } else if (c==13 && PG) { [self commit]; cx = 20; row++; }
@@ -48,7 +51,7 @@ static int cmpD(const void*, const void*);
 - (void)tick { double now = clk = CFAbsoluteTimeGetCurrent();
   if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; } }
   if (down && now-lastT>GAP) [self finish];
-  if (down) filmInk(); [self pageAt:now]; [self traceAt:now];
+  if (down) filmInk(); [self pageAt:now]; [self traceAt:now]; if (ls>=0) [self learnAt:now];
   static double next; if (trackpad && getClick && now>next) { next = now+1; if (getClick(trackpad)) { [self mark:"click_is_on"]; } else [self mark:"click_is_off"]; }
   self.needsDisplay = YES; }
 - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
@@ -146,7 +149,7 @@ static void drawInk(NSData *pts, CGFloat ox, CGFloat oy, CGFloat W, CGFloat H, C
   [[NSColor colorWithRed:.1 green:.45 blue:1 alpha:1] setFill]; NSRectFill(NSMakeRect(cx,y0+PG-(row-top+1)*ROW+12,2,ROW-24)); }
 - (void)text:(NSString*)s at:(CGFloat)y size:(CGFloat)z { NSDictionary *a = @{NSFontAttributeName:[NSFont systemFontOfSize:z weight:NSFontWeightMedium],NSForegroundColorAttributeName:NSColor.blackColor};
   NSSize w = [s sizeWithAttributes:a]; [s drawAtPoint:NSMakePoint((self.bounds.size.width-w.width)/2,y) withAttributes:a]; }
-- (void)drawRect:(NSRect)d {
+- (void)drawRect:(NSRect)d { if (ls>=0) { [self drawLearn]; return; }
   [NSColor.whiteColor setFill]; NSRectFill(self.bounds); CGFloat W = self.bounds.size.width, H = self.bounds.size.height-70-PG;
   if (PG) [self drawPage:H+70];
   if (hex) { [NSGraphicsContext saveGraphicsState]; NSRectClip(NSMakeRect(0,0,W,H)); [self hexes:W h:H]; [NSGraphicsContext restoreGraphicsState]; }
@@ -235,6 +238,9 @@ int main(int argc, char **argv) { @autoreleasepool {
       else if (q[i].t-q[i-1].t<.02 && hypot((q[i].rx-q[i-1].rx)*143,(q[i].ry-q[i-1].ry)*85)>6) jumps++; }
     printf("strokes %d, clicks filtered %d, jumps over 6 mm left in ink %d\n",strokes,pad->clicks,jumps); NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r];
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; return 0; }
+  if (argc>2 && !strcmp(argv[1],"--strokes")) return strokes(pad,argv[2]);
+  if (argc>2 && !strcmp(argv[1],"--learntest")) { int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?26*PER+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
+    NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
   void *(*mk)(void) = dlsym(h,"MTDeviceCreateDefault"); int (*go)(void*,int) = dlsym(h,"MTDeviceStart");
   void (*rt)(void*,void*) = dlsym(h,"MTRegisterContactFrameCallback"); int (*rf)(void*,void*) = dlsym(h,"MTRegisterForceCentroidCallback");
@@ -242,10 +248,12 @@ int main(int argc, char **argv) { @autoreleasepool {
   trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
-  NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970];
-  pad->log = fopen(path.UTF8String,"w"); printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
+  NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; BOOL learn = argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
+  if (learn) { NSString *pd = [[dir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"practice"]; [NSFileManager.defaultManager createDirectoryAtPath:[pd stringByAppendingPathComponent:@"locked"] withIntermediateDirectories:YES attributes:nil error:nil];
+    for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
+  pad->log = fopen(path.UTF8String,learn?"a":"w"); if (learn && !pad->log) { puts("could not save the practice session"); return 1; } printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
   rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
-  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (trace) [pad traceTo:FIRST]; else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
   w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];
   [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n){ [NSApp terminate:nil]; }];
   atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};

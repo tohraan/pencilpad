@@ -1,5 +1,5 @@
 import sys;sys.argv=['x',sys.argv[1]]
-from feas import *
+from feasibility import *
 import collections
 D=[w.strip() for w in open('/usr/share/dict/words')];D=set(w for w in D if 1<len(w)<9 and all(c.lower() in C for c in w))|{'Dubai','Tohraan','live','in'}
 B=collections.defaultdict(list)

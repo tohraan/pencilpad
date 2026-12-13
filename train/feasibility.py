@@ -60,7 +60,7 @@ def train(art,n=700,ep=25):
     return W
 def prob(W,S):
     k=np.maximum(0,feat(S)@W[0]+W[1])@W[2]+W[3];p=np.exp(k-k.max());return p/p.sum()
-R=json.load(open('real.json'));Q=[(r['run'][-3:],c,[np.array(q)[:,:2]/[1,1] for q in s if len(q)>2]) for r in R for c,s in zip(r['word'],r['letters']) if s]
+R=json.load(open('/Users/tohraan/Projects/pencil-trackpad/data/traced.json'));Q=[(r['run'][-3:],c,[np.array(q)[:,:2]/[1,1] for q in s if len(q)>2]) for r in R for c,s in zip(r['word'],r['letters']) if s]
 if __name__=='__main__':
     for art in(False,True):
         W=train(art);t1=t3=0;o=[]
