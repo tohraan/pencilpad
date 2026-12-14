@@ -13,7 +13,7 @@ typedef struct { int32_t frame; double ts; int32_t path, state, finger, hand; fl
 typedef struct { CGFloat x, y, f; BOOL start; CGFloat rx, ry; double t; } Pt; // smoothed, then raw position
 
 typedef struct { const char *name, *text; double secs; CGFloat x, y; int shape; } Step; // shape: 0 none 1 dot 2 line 3 circle
-static Step steps[] = {
+static Step usual[] = {
   {"ready","Get ready: everything off the trackpad",4,0,0,0},
   {"hold_alone","Pencil only: press in the middle and HOLD STILL",5,.5,.5,1}, {"lift1","Lift the Pencil",2,0,0,0},
   {"finger","Now rest one finger of your other hand in the corner, very lightly. Leave it there",5,.92,.1,1},
@@ -21,7 +21,18 @@ static Step steps[] = {
   {"f_line","Finger stays. ONE slow line, left to right",6,0,0,2}, {"f_lift2","Lift only the Pencil",2,0,0,0},
   {"f_circle","Finger stays. ONE slow circle, without lifting",8,0,0,3}, {"f_lift3","Lift only the Pencil",2,0,0,0},
   {"f_scribble","Finger stays. Scribble without lifting",8,0,0,0} };
-static const int nSteps = sizeof steps/sizeof *steps;
+static Step alone[] = { // --alone: what does the trackpad report with no finger, and with the writing hand resting?
+  {"ready","Everything off the trackpad",5,0,0,0},
+  {"a_hold","Pencil only. No finger, no hand. Press in the middle and hold still",7,.5,.5,1}, {"a_lift1","Lift",2,0,0,0},
+  {"a_hard","Pencil only. Same again, press harder, and hold",7,.5,.5,1}, {"a_lift2","Lift",2,0,0,0},
+  {"a_line","Pencil only. One slow line, left edge to right edge",7,0,0,2}, {"a_lift3","Lift",2,0,0,0},
+  {"a_quick","Pencil only. Five quick lines, left to right",9,0,0,2}, {"a_lift4","Lift",2,0,0,0},
+  {"a_letters","Pencil only. Write a, b, c, d, e, across the middle",12,0,0,0}, {"a_lift5","Lift",3,0,0,0},
+  {"h_hold","Now rest your writing hand on the trackpad, like on paper. Press the Pencil in the middle and hold",9,.5,.5,1}, {"h_lift1","Hand stays. Lift only the Pencil",3,0,0,0},
+  {"h_line","Hand stays. One slow line, left to right",7,0,0,2}, {"h_lift2","Hand stays. Lift only the Pencil",3,0,0,0},
+  {"h_letters","Hand stays. Write a, b, c, d, e",14,0,0,0} };
+static Step *steps = usual; static int nSteps = sizeof usual/sizeof *usual;
+static void speak(const char *s) { if (steps!=alone) return; static NSSpeechSynthesizer *v; if (!v) v = [NSSpeechSynthesizer new]; [v startSpeakingString:@(s)]; }
 
 #define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
 #define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
@@ -48,9 +59,9 @@ static int cmpD(const void*, const void*);
   else if (c=='h') hex = !hex; else if (c=='d') dots = !dots; else if (c=='[') ink = MAX(20,ink-5); else if (c==']') ink = MIN(120,ink+5); else if (c=='q') [NSApp terminate:nil];
   else if (c=='k' && setClick && getClick) { setClick(trackpad,!getClick(trackpad)); printf("trackpad click is %s\n",getClick(trackpad)?"ON":"OFF"); fflush(stdout); [self mark:getClick(trackpad)?"click_on":"click_off"]; }
   else if (c=='r'||c=='v'||c=='f') filmKey(c);
-  else if (c==' ') { [self clear]; step = 0; stepEnd = CFAbsoluteTimeGetCurrent()+steps[0].secs; [self mark:steps[0].name]; } }
+  else if (c==' ') { [self clear]; step = 0; stepEnd = CFAbsoluteTimeGetCurrent()+steps[0].secs; [self mark:steps[0].name]; speak(steps[0].text); } }
 - (void)tick { double now = clk = CFAbsoluteTimeGetCurrent();
-  if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; } }
+  if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; speak("All done. Thank you"); if (steps==alone) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{ [NSApp terminate:nil]; }); } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; speak(steps[step].text); } }
   if (down && now-lastT>GAP) [self finish];
   if (down) filmInk(); [self pageAt:now]; [self traceAt:now]; if (ls>=0) [self learnAt:now];
   static double next; if (trackpad && getClick && now>next) { next = now+1; if (getClick(trackpad)) { [self mark:"click_is_on"]; } else [self mark:"click_is_off"]; }
@@ -275,7 +286,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
   pad->log = fopen(path.UTF8String,learn?"a":"w"); if (learn && !pad->log) { puts("could not save the practice session"); return 1; } printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
   rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
-  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
   w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];
   [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n){ [NSApp terminate:nil]; }];
   atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
