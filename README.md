@@ -1,5 +1,7 @@
 # PencilPad
 
+[![test](https://github.com/tohraan/pencilpad/actions/workflows/test.yml/badge.svg)](https://github.com/tohraan/pencilpad/actions/workflows/test.yml)
+
 Write and draw with an Apple Pencil on a bare MacBook trackpad. No iPad, no extra hardware, no changes to the Mac.
 
 The trackpad does not see an Apple Pencil as a touch. It does feel the push. PencilPad reads where that push is centred, subtracts the push of a finger resting in a bottom corner, and what is left is the Pencil.
