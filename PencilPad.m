@@ -125,8 +125,9 @@ static double HC = .5, TC = .4; // how much of the usual push a stroke needs bef
 // change/push along the line to the finger: far at a light press, hardly at a firm one. So find the slowly changing weight that
 // leaves the smoothest pen path (least squares, five-diagonal system) and take it out. Places in mm, weights in push units.
 static double FA = .3, FV = 1, FD = 3, FS = 12, FR = .3, FT = .08, FC = .6, FW = .1; // usual change of speed (mm per step, per step), speed (mm per step), weight drift per step, weight change at landing and lifting, the same mid-stroke, how many seconds landing lasts, how much shorter a corrected end must be, and the seconds that count as an end
-static void steady(Pt *p, long n, double ax, double ay) { if (n<4 || FS<=0) return; double *v = calloc(n*9,sizeof *v), *w = v+n, *g = v+2*n, *h = v+3*n, *A = v+4*n, *B = v+5*n, *C = v+6*n, *R = v+7*n; double fx = ax*MMX, fy = ay*MMY;
-  for (int it=0;it<4;it++) { memset(A,0,4*n*sizeof *A); for (long i=0;i<n;i++) { double P = MAX(12,p[i].f-v[i]); g[i] = (p[i].rx*MMX-fx)/P; h[i] = (p[i].ry*MMY-fy)/P; double e = FR+FS*(exp(-(p[i].t-p[0].t)/FT)+exp(-(p[n-1].t-p[i].t)/FT)); A[i] = 1/(e*e); }
+static void steady(Pt *p, long n, double ax, double ay, BOOL live) { // live: the stroke is still being drawn, so only its start can be judged
+  if (n<4 || FS<=0) return; double *v = calloc(n*9,sizeof *v), *w = v+n, *g = v+2*n, *h = v+3*n, *A = v+4*n, *B = v+5*n, *C = v+6*n, *R = v+7*n; double fx = ax*MMX, fy = ay*MMY;
+  for (int it=0;it<4;it++) { memset(A,0,4*n*sizeof *A); for (long i=0;i<n;i++) { double P = MAX(12,p[i].f-v[i]); g[i] = (p[i].rx*MMX-fx)/P; h[i] = (p[i].ry*MMY-fy)/P; double e = FR+FS*(exp(-(p[i].t-p[0].t)/FT)+(live?0:exp(-(p[n-1].t-p[i].t)/FT))); A[i] = 1/(e*e); }
     for (long i=0;i+1<n;i++) { double u = MAX(.25,(p[i+1].t-p[i].t)*120), k = 1/(FV*FV*u*u), m = 1/(FD*FD*u), dx = (p[i+1].rx-p[i].rx)*MMX, dy = (p[i+1].ry-p[i].ry)*MMY;
       A[i] += k*(g[i]*g[i]+h[i]*h[i])+m; A[i+1] += k*(g[i+1]*g[i+1]+h[i+1]*h[i+1])+m; B[i] -= k*(g[i]*g[i+1]+h[i]*h[i+1])+m; R[i] += k*(dx*g[i]+dy*h[i]); R[i+1] -= k*(dx*g[i+1]+dy*h[i+1]); }
     for (long i=0;i+2<n;i++) { double u = MAX(.25,(p[i+1].t-p[i].t)*120), z = MAX(.25,(p[i+2].t-p[i+1].t)*120), e = (u+z)/2, k = 1/(FA*FA*e*e), a = 1/u, c = 1/z, b = -(a+c);   // change of speed across three points
@@ -136,7 +137,7 @@ static void steady(Pt *p, long n, double ax, double ay) { if (n<4 || FS<=0) retu
     for (long i=0;i<n;i++) { if (i+1<n) { double q = B[i]/A[i]; A[i+1] -= q*B[i]; if (i+2<n) B[i+1] -= q*C[i]; R[i+1] -= q*R[i]; } if (i+2<n) { double q = C[i]/A[i]; A[i+2] -= q*C[i]; R[i+2] -= q*R[i]; } }
     for (long i=n-1;i>=0;i--) w[i] = (R[i]-(i+1<n?B[i]*w[i+1]:0)-(i+2<n?C[i]*w[i+2]:0))/A[i]; for (long i=0;i<n;i++) v[i] = w[i]; }
   // a real false line gets much shorter once corrected. If an end does not, the Pencil really moved there: leave that end alone
-  for (int e=0;e<2;e++) { double L[2] = {0}, qx[2], qy[2]; long c = 0; for (long j=0;j<n;j++) { long i = e?n-1-j:j; if (fabs(p[i].t-p[e?n-1:0].t)>FW) break; c++; double P = MAX(12,p[i].f-v[i]), x[2] = {p[i].rx*MMX,(p[i].rx+v[i]*(p[i].rx-ax)/P)*MMX}, y[2] = {p[i].ry*MMY,(p[i].ry+v[i]*(p[i].ry-ay)/P)*MMY};
+  for (int e=0;e<(live?1:2);e++) { double L[2] = {0}, qx[2], qy[2]; long c = 0; for (long j=0;j<n;j++) { long i = e?n-1-j:j; if (fabs(p[i].t-p[e?n-1:0].t)>FW) break; c++; double P = MAX(12,p[i].f-v[i]), x[2] = {p[i].rx*MMX,(p[i].rx+v[i]*(p[i].rx-ax)/P)*MMX}, y[2] = {p[i].ry*MMY,(p[i].ry+v[i]*(p[i].ry-ay)/P)*MMY};
       for (int k=0;k<2;k++) { if (j) L[k] += hypot(x[k]-qx[k],y[k]-qy[k]); qx[k] = x[k]; qy[k] = y[k]; } }
     if (L[1]>FC*L[0]) for (long j=0;j<n;j++) { long i = e?n-1-j:j; double z = fabs(p[i].t-p[e?n-1:0].t)/FW; if (z>2) break; v[i] *= z<1?0:z-1; } }
   double X = 0, Y = 0; for (long i=0;i<n;i++) { double P = MAX(12,p[i].f-v[i]); p[i].rx += v[i]*(p[i].rx-ax)/P; p[i].ry += v[i]*(p[i].ry-ay)/P;
@@ -144,7 +145,7 @@ static void steady(Pt *p, long n, double ax, double ay) { if (n<4 || FS<=0) retu
   free(v); }
 - (void)finish { if (!down) return; down = NO; long n = pts.length/sizeof(Pt), s = n-1; Pt *p = pts.mutableBytes; while (s>0 && !p[s].start) s--;
   static int set; if (!set) { set = 1; const char *e = getenv("STEADY"); if (e) sscanf(e,"%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf",&FA,&FV,&FD,&FS,&FR,&FT,&FC,&FW); }
-  if (anchor) steady(p+s,n-s,ax,ay);
+  if (anchor) steady(p+s,n-s,ax,ay,NO);
   NSRange r = [self trim:p from:s to:n hc:HC tc:TC turn:TURN], w = [self trim:p from:s to:n hc:0 tc:0 turn:0];
   if (!r.length) { pts.length = s*sizeof(Pt); return; }
   long at = full.length; [full appendBytes:p+w.location length:w.length*sizeof(Pt)]; ((Pt*)((char*)full.mutableBytes+at))->start = YES;   // the untrimmed stroke, for the reader

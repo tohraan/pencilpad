@@ -15,6 +15,16 @@ Session 1 only. Letters: 78, each scored by a model that never saw that round of
 | 9 | word frequency counts more (0.35 to 0.85-1.0) | 88% | 97% | 7, 6, 6 | keep |
 | 10 | word list filtered by the Mac spell checker | 88% | 97% | 6, 7, 6 at 0.85 (8 in top three) | **best so far**, now the default in model.py |
 
+Sessions 1 and 2 together: 151 letters (five mislabelled items of session 2 left out), 19 words, 20 from round 13. Same rule: never scored by a model that saw them.
+
+| Round | Change | Letters first | Top three | Words first | Decision |
+|---|---|---|---|---|---|
+| 11 | both sessions, round 10 settings | 91% | 99% | 11, 12, 12 of 19 | baseline |
+| 12 | pen's route added to the picture (path=32) | 95% | 99% | 14, 12, 11 of 19 | keep |
+| 13 | finger weight change taken out of strokes (SET=fix) | 94% | 99% | 13, 14, 13 of 20 | keep: same reading within noise, cleaner ink |
+
+Before round 11, the session 1 model was scored once on all of session 2, unseen: letters 55 of 78, words 7 of 10.
+
 Best: `python3 loop.py "name"` (defaults in model.py)
 Caveat: rounds 2-10 were chosen on the same 10 words, so expect some of the word gain to shrink on new writing.
 Known causes left: f/d, k/b/x, y/g, e/a mix-ups (only 2 training examples per letter in each test); "work" was recorded as 2 strokes, so letters ran together.

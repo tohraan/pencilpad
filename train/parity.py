@@ -1,6 +1,6 @@
 """Does the app read exactly like the trainer? python3 parity.py 1"""
 import sys,struct,subprocess,numpy as np,loop,model as m
-s=int(sys.argv[1]);b=(m.ROOT/'model.bin').read_bytes();n,d,h,k=struct.unpack('<4i',b[4:20]);v=np.frombuffer(b[44:],'<f4');prior=v[:104].reshape(26,4);v=v[104:];nets=[]
+s=int(sys.argv[1]);b=(m.ROOT/'model.bin').read_bytes();n,d,h,k=struct.unpack('<4i',b[4:20]);v=np.frombuffer(b[44:],'<f4');prior=v[:104].reshape(26,4);v=v[104:];nets=[];m.PATH=m.CFG['path']
 for _ in range(n):
     W=[]
     for sh in ((d,h),(h,),(h,k),(k,)): z=int(np.prod(sh));W.append(v[:z].reshape(sh));v=v[z:]
