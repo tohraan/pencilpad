@@ -22,10 +22,12 @@ Sessions 1 and 2 together: 151 letters (five mislabelled items of session 2 left
 | 11 | both sessions, round 10 settings | 91% | 99% | 11, 12, 12 of 19 | baseline |
 | 12 | pen's route added to the picture (path=32) | 95% | 99% | 14, 12, 11 of 19 | keep |
 | 13 | finger weight change taken out of strokes (SET=fix) | 94% | 99% | 13, 14, 13 of 20 | keep: same reading within noise, cleaner ink |
+| 14 | also learn letters cut out of other words (inword=2.5) | 94% | 99% | 13, 13, 13 of 20, top three 15 instead of 16 | reject for now; try again with the 60 word session |
+| - | nearest own sample as an extra voter, weight picked on one session and scored on the other | 144 of 151 against 142 | 99% | not run | reject: two letters is inside the noise |
 
 Before round 11, the session 1 model was scored once on all of session 2, unseen: letters 55 of 78, words 7 of 10.
 
-Best: `python3 loop.py "name"` (defaults in model.py)
+Best: `python3 loop.py "name" ses=1,2` (defaults in model.py; corrected strokes from data/fix, made with `--refix`, are the default data). App reader checked against the trainer on 2026-12-14: 88 of 88 items give the same answer.
 Caveat: rounds 2-10 were chosen on the same 10 words, so expect some of the word gain to shrink on new writing.
 Known causes left: f/d, k/b/x, y/g, e/a mix-ups (only 2 training examples per letter in each test); "work" was recorded as 2 strokes, so letters ran together.
 Next: session 2, rerun rounds 1, 5 and 6 with ses=1,2; then split run-together strokes; then capitals, digits, punctuation.
@@ -42,5 +44,8 @@ Replay check: `./PencilPad --inktest practice/session-N.csv [sheet.png]`. Plays 
 | 3 | untrimmed only if the trimmed-off start is over 8.5 mm and bends (length over 1.4 x its span) | d, q, y restored, few stray hooks | keep |
 | 4 | finger must land on an empty trackpad and not slide 4 mm | session 2: 5 of 15 letters got no ink | reject |
 | 5 | finger may land as another touch lifts, and may slide until it rests for 0.12 s | 15 of 15 letters have ink; 37,853 normal touch readings triggered nothing | keep |
+
+| 6 | finger weight change worked out and taken away near landing and lifting (`steady`) | traced strokes: start error 6.00 to 5.49 mm, end middle 2.32 to 2.18 mm; wobble worst tenth 0.532 to 0.542 mm | keep: false lead-in lines gone |
+| 7 | same correction on the live stroke | 173 strokes, none without ink, slowest step 0.2 ms | keep |
 
 Rounds 1-3 were judged by eye on session 1. `--learntest` writes a made-up session, so it now refuses a file that exists.

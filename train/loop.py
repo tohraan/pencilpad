@@ -7,7 +7,7 @@ def views(s,v):
     T=data.load(s);N=data.load(f'{s}-notrim');return [(i,w,{'trim':(a,),'raw':(b,),'both':(a,b)}[v]) for (i,w,a),(_,_,b) in zip(T,N) if len(a)==len(b)]
 WF=4   # words are scored in this many parts, when letters cut from the other words are used for training
 def net(cfg,seed,ses,tr,fold):
-    key=ROOT/('data/net-'+hashlib.md5(repr((os.environ.get('SET',''),sorted((k,v) for k,v in cfg.items() if k!='inword'),seed,ses,[(c,len(q)) for c,S in tr for q in S])).encode()).hexdigest()[:12]+'.pkl')
+    key=ROOT/('data/net-'+hashlib.md5(repr((data.SET,sorted((k,v) for k,v in cfg.items() if k!='inword'),seed,ses,[(c,len(q)) for c,S in tr for q in S])).encode()).hexdigest()[:12]+'.pkl')
     if key.exists(): return pickle.load(open(key,'rb'))
     X,y=simset(cfg,seed)
     if cfg['per']: P,q=personal(tr,cfg,np.random.default_rng(seed+7));X=np.r_[X,P];y=np.r_[y,q]
@@ -28,13 +28,20 @@ def run(cfg,dec,seeds=3,ses=(1,)):
     with ProcessPoolExecutor(6) as ex:
         for k,s,r in ex.map(job,J): (L if k=='L' else Wd)[s]+=r
     return L,Wd
+def edits(a,b):
+    r=list(range(len(b)+1))
+    for i,x in enumerate(a,1):
+        p,r[0]=r[0],i
+        for j,y in enumerate(b,1): p,r[j]=r[j],min(r[j]+1,r[j-1]+1,p+(x!=y))
+    return r[-1]
 def show(L,Wd):
     n=len(L[0]);m=len(Wd[0]);a=[sum(t[0]==w for w,t in L[s]) for s in L];b=[sum(w in t for w,t in L[s]) for s in L];c=[sum(bool(t) and t[0]==w for w,t in Wd[s]) for s in Wd];d=[sum(w in t[:3] for w,t in Wd[s]) for s in Wd]
     bad=collections.Counter(f'{w}>{t[0]}' for s in L for w,t in L[s] if t[0]!=w)
-    print(f'letters first {a} of {n} ({np.mean(a)/n:.0%}) | top three {b} ({np.mean(b)/n:.0%}) | words first {c} of {m} | top three {d}');print('mix-ups',' '.join(f'{k}x{v}' for k,v in bad.most_common(14)))
+    print(f'letters first {a} of {n} ({np.mean(a)/n:.0%}) | top three {b} ({np.mean(b)/n:.0%}) | words first {c} of {m} | top three {d}')
+    cer=[sum(edits(w,t[0] if t else '') for w,t in Wd[s])/sum(len(w) for w,_ in Wd[s]) for s in Wd];print('in words: wrong characters',' '.join(f'{v:.0%}' for v in cer),'| wrong words',' '.join(f'{1-v/m:.0%}' for v in c));print('mix-ups',' '.join(f'{k}x{v}' for k,v in bad.most_common(14)))
     Wd={s:sorted(v,key=lambda a:a[0]) for s,v in Wd.items()}
     for (w,_),*ts in zip(Wd[0],*[[t for _,t in Wd[s]] for s in Wd]): print('  ',w,'->',' | '.join(','.join(t[:3]) for t in ts))
-    return dict(first=[int(v) for v in a],top3=[int(v) for v in b],n=n,words=[int(v) for v in c],words3=[int(v) for v in d],m=m)
+    return dict(first=[int(v) for v in a],top3=[int(v) for v in b],n=n,words=[int(v) for v in c],words3=[int(v) for v in d],m=m,cer=[round(v,3) for v in cer])
 if __name__=='__main__':
     cfg=dict(CFG);dec=dict(DEC);ses=(1,)
     for a in sys.argv[2:]:
@@ -42,4 +49,4 @@ if __name__=='__main__':
         if k=='ses': ses=tuple(map(int,v.split(',')));continue
         t=cfg if k in cfg else dec;t[k]=type(t[k])(v)
     t0=time.time();r=show(*run(cfg,dec,ses=ses));print(f'{time.time()-t0:.0f}s')
-    open(ROOT/'data/rounds.jsonl','a').write(json.dumps(dict(what=sys.argv[1],set=os.environ.get('SET',''),cfg=cfg,dec=dec,ses=ses,**r))+'\n')
+    open(ROOT/'data/rounds.jsonl','a').write(json.dumps(dict(what=sys.argv[1],set=data.SET,cfg=cfg,dec=dec,ses=ses,**r))+'\n')
