@@ -5,8 +5,17 @@ from pathlib import Path
 from sim import rs
 ROOT=Path(__file__).resolve().parent.parent
 AZ='abcdefghijklmnopqrstuvwxyz';JUNK=26
-CFG=dict(ens=3,sim=500,per=300,junk=4000,hidden=200,epochs=25,view='both',tail=1.0)  # best so far; EXPERIMENTS.md says why
-def feat(S): return base.feat([np.asarray(q)[:,:2] for q in S])
+CFG=dict(ens=3,sim=500,per=300,junk=4000,hidden=200,epochs=25,view='both',tail=1.0,path=0,inword=0)  # best so far; EXPERIMENTS.md says why
+PATH=0      # set from cfg['path']: points along the pen's route added to the picture, so direction and stroke order count
+def route(S,n):
+    """n points along the whole route, pen lifts included: place, heading, pen down or up"""
+    P=np.concatenate(S);lo,hi=P.min(0),P.max(0);z=max((hi-lo).max(),1e-3);Q=[(q-(lo+hi)/2)/z*2 for q in S];A=np.concatenate(Q);up=np.zeros(len(A));i=0
+    for q in Q[:-1]: i+=len(q);up[i]=1                                   # the step that arrives at point i was in the air
+    st=np.hypot(*np.diff(A,axis=0).T);d=np.r_[0,np.cumsum(st)]+np.arange(len(A))*1e-9;u=np.linspace(0,d[-1],n)
+    x=np.interp(u,d,A[:,0]);y=np.interp(u,d,A[:,1]);j=np.clip(np.searchsorted(d,u,'left'),1,len(A)-1) if len(A)>1 else np.zeros(n,int)
+    dx=np.gradient(x);dy=np.gradient(y);h=np.hypot(dx,dy)+1e-6;return np.r_[x,y,dx/h,dy/h,up[j]]
+def feat(S):
+    S=[np.asarray(q)[:,:2] for q in S];return np.r_[base.feat(S),route(S,PATH)*.5] if PATH else base.feat(S)
 def norm(S):
     P=np.concatenate(S)[:,:2];lo,hi=P.min(0),P.max(0);z=max(*(hi-lo),1e-6);return [(np.asarray(q)[:,:2]-lo)/z for q in S]
 def augment(S,rng,tail):
@@ -24,7 +33,7 @@ def augment(S,rng,tail):
         out.append(q)
     return out
 def simset(cfg,seed):
-    f=ROOT/f"data/cache-sim{cfg['sim']}-{seed}.npz"
+    f=ROOT/f"data/cache-sim{cfg['sim']}-{seed}{'-p%d'%cfg['path'] if cfg['path'] else ''}.npz"
     if f.exists(): z=np.load(f);return z['X'],z['y']
     X,y=_simset(cfg,seed);np.savez(f,X=X,y=y);return X,y
 def _simset(cfg,seed):
@@ -101,3 +110,21 @@ def decode(W,S,T,dec=DEC,top=5,prior=None):
         F[i]=max(o,key=lambda a:a[0])
     if n and F[n][1]: s=F[n][0]+dec['lm']*dec['oov'];R[F[n][1]]=max(R.get(F[n][1],-1e9),s)
     return sorted(R.items(),key=lambda a:-a[1])[:top]
+def align(W,V,w,dec=DEC,prior=None):
+    """cut a word whose text is known into its letters: [(letter, score, [strokes in each view])], leaving stray marks out"""
+    ok=[i for i in range(len(V[0])) if len(V[0][i])>2];V=[[v[i] for i in ok] for v in V];n=len(ok);m=len(w);B={(0,0):(0.,None)}
+    for i in range(n+1):
+        for j in range(m+1):
+            if (i,j) not in B: continue
+            s=B[i,j][0];o=[((i+1,j),s+dec['junk'],None)] if i<n else []
+            for g in range(1,dec['maxg']+1):
+                if i+g<=n and j<m: k=AZ.index(w[j]);q=logp(W,*[v[i:i+g] for v in V])[k]+(dec['gp']*prior[k,g] if prior is not None else 0);o.append(((i+g,j+1),s+max(q,-14),(i,g,q)))
+            for to,c,how in o:
+                if to not in B or c>B[to][0]: B[to]=(c,((i,j),how))
+    if (n,m) not in B: return []
+    at=(n,m);R=[]
+    while B[at][1]:
+        fr,how=B[at][1]
+        if how: i,g,q=how;R.append((w[fr[1]],float(q),[v[i:i+g] for v in V]))
+        at=fr
+    return R[::-1]

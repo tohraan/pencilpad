@@ -121,7 +121,30 @@ static double HC = .5, TC = .4; // how much of the usual push a stroke needs bef
   for (long q=MIN(i+6,j-1);q>i;q--) if (far(p[q-1],p[q])) { i = q; break; }      // a jump just after landing or just before lifting is not writing
   for (long q=MAX(j-6,i+1);q<j;q++) if (far(p[q-1],p[q])) { j = q; break; }
   return j-i<(slow?2:5) ? NSMakeRange(0,0) : NSMakeRange(i,j-i); }
+// The resting finger gets a few units lighter or heavier while the Pencil lands, presses and lifts. That moves the reading by
+// change/push along the line to the finger: far at a light press, hardly at a firm one. So find the slowly changing weight that
+// leaves the smoothest pen path (least squares, five-diagonal system) and take it out. Places in mm, weights in push units.
+static double FA = .3, FV = 1, FD = 3, FS = 12, FR = .3, FT = .08, FC = .6, FW = .1; // usual change of speed (mm per step, per step), speed (mm per step), weight drift per step, weight change at landing and lifting, the same mid-stroke, how many seconds landing lasts, how much shorter a corrected end must be, and the seconds that count as an end
+static void steady(Pt *p, long n, double ax, double ay) { if (n<4 || FS<=0) return; double *v = calloc(n*9,sizeof *v), *w = v+n, *g = v+2*n, *h = v+3*n, *A = v+4*n, *B = v+5*n, *C = v+6*n, *R = v+7*n; double fx = ax*MMX, fy = ay*MMY;
+  for (int it=0;it<4;it++) { memset(A,0,4*n*sizeof *A); for (long i=0;i<n;i++) { double P = MAX(12,p[i].f-v[i]); g[i] = (p[i].rx*MMX-fx)/P; h[i] = (p[i].ry*MMY-fy)/P; double e = FR+FS*(exp(-(p[i].t-p[0].t)/FT)+exp(-(p[n-1].t-p[i].t)/FT)); A[i] = 1/(e*e); }
+    for (long i=0;i+1<n;i++) { double u = MAX(.25,(p[i+1].t-p[i].t)*120), k = 1/(FV*FV*u*u), m = 1/(FD*FD*u), dx = (p[i+1].rx-p[i].rx)*MMX, dy = (p[i+1].ry-p[i].ry)*MMY;
+      A[i] += k*(g[i]*g[i]+h[i]*h[i])+m; A[i+1] += k*(g[i+1]*g[i+1]+h[i+1]*h[i+1])+m; B[i] -= k*(g[i]*g[i+1]+h[i]*h[i+1])+m; R[i] += k*(dx*g[i]+dy*h[i]); R[i+1] -= k*(dx*g[i+1]+dy*h[i+1]); }
+    for (long i=0;i+2<n;i++) { double u = MAX(.25,(p[i+1].t-p[i].t)*120), z = MAX(.25,(p[i+2].t-p[i+1].t)*120), e = (u+z)/2, k = 1/(FA*FA*e*e), a = 1/u, c = 1/z, b = -(a+c);   // change of speed across three points
+      double dx = (a*p[i].rx+b*p[i+1].rx+c*p[i+2].rx)*MMX, dy = (a*p[i].ry+b*p[i+1].ry+c*p[i+2].ry)*MMY; double G[3] = {a*g[i],b*g[i+1],c*g[i+2]}, H[3] = {a*h[i],b*h[i+1],c*h[i+2]};
+      for (int q=0;q<3;q++) { A[i+q] += k*(G[q]*G[q]+H[q]*H[q]); R[i+q] -= k*(dx*G[q]+dy*H[q]); } B[i] += k*(G[0]*G[1]+H[0]*H[1]); B[i+1] += k*(G[1]*G[2]+H[1]*H[2]); C[i] += k*(G[0]*G[2]+H[0]*H[2]); }
+    // solve: A diagonal, B one off, C two off
+    for (long i=0;i<n;i++) { if (i+1<n) { double q = B[i]/A[i]; A[i+1] -= q*B[i]; if (i+2<n) B[i+1] -= q*C[i]; R[i+1] -= q*R[i]; } if (i+2<n) { double q = C[i]/A[i]; A[i+2] -= q*C[i]; R[i+2] -= q*R[i]; } }
+    for (long i=n-1;i>=0;i--) w[i] = (R[i]-(i+1<n?B[i]*w[i+1]:0)-(i+2<n?C[i]*w[i+2]:0))/A[i]; for (long i=0;i<n;i++) v[i] = w[i]; }
+  // a real false line gets much shorter once corrected. If an end does not, the Pencil really moved there: leave that end alone
+  for (int e=0;e<2;e++) { double L[2] = {0}, qx[2], qy[2]; long c = 0; for (long j=0;j<n;j++) { long i = e?n-1-j:j; if (fabs(p[i].t-p[e?n-1:0].t)>FW) break; c++; double P = MAX(12,p[i].f-v[i]), x[2] = {p[i].rx*MMX,(p[i].rx+v[i]*(p[i].rx-ax)/P)*MMX}, y[2] = {p[i].ry*MMY,(p[i].ry+v[i]*(p[i].ry-ay)/P)*MMY};
+      for (int k=0;k<2;k++) { if (j) L[k] += hypot(x[k]-qx[k],y[k]-qy[k]); qx[k] = x[k]; qy[k] = y[k]; } }
+    if (L[1]>FC*L[0]) for (long j=0;j<n;j++) { long i = e?n-1-j:j; double z = fabs(p[i].t-p[e?n-1:0].t)/FW; if (z>2) break; v[i] *= z<1?0:z-1; } }
+  double X = 0, Y = 0; for (long i=0;i<n;i++) { double P = MAX(12,p[i].f-v[i]); p[i].rx += v[i]*(p[i].rx-ax)/P; p[i].ry += v[i]*(p[i].ry-ay)/P;
+    double a = i?1-pow(1-(.15+.5*MIN(1,p[i].f/100)),MAX(1,MIN(6,(p[i].t-p[i-1].t)*120))):1; X += a*(p[i].rx-X); Y += a*(p[i].ry-Y); p[i].x = X; p[i].y = Y; }
+  free(v); }
 - (void)finish { if (!down) return; down = NO; long n = pts.length/sizeof(Pt), s = n-1; Pt *p = pts.mutableBytes; while (s>0 && !p[s].start) s--;
+  static int set; if (!set) { set = 1; const char *e = getenv("STEADY"); if (e) sscanf(e,"%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf",&FA,&FV,&FD,&FS,&FR,&FT,&FC,&FW); }
+  if (anchor) steady(p+s,n-s,ax,ay);
   NSRange r = [self trim:p from:s to:n hc:HC tc:TC turn:TURN], w = [self trim:p from:s to:n hc:0 tc:0 turn:0];
   if (!r.length) { pts.length = s*sizeof(Pt); return; }
   long at = full.length; [full appendBytes:p+w.location length:w.length*sizeof(Pt)]; ((Pt*)((char*)full.mutableBytes+at))->start = YES;   // the untrimmed stroke, for the reader
@@ -261,11 +284,12 @@ int main(int argc, char **argv) { @autoreleasepool {
       else if (q[i].t-q[i-1].t<.02 && hypot((q[i].rx-q[i-1].rx)*143,(q[i].ry-q[i-1].ry)*85)>6) jumps++; }
     printf("strokes %d, clicks filtered %d, jumps over 6 mm left in ink %d\n",strokes,pad->clicks,jumps); NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r];
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]; return 0; }
+  if (argc>4 && !strcmp(argv[1],"--refix")) return refix(pad,argv[2],atof(argv[3]),atof(argv[4]));
   if (argc>2 && !strcmp(argv[1],"--strokes")) return strokes(pad,argv[2]);
   if (argc>2 && !strcmp(argv[1],"--read")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } reading = YES; return strokes(pad,argv[2]); }
   if (argc>2 && !strcmp(argv[1],"--typetest")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } loadHand([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent]); return typeTest(pad,argv[2],argc>3?argv[3]:NULL); }
   if (argc>2 && !strcmp(argv[1],"--inktest")) return inkTest(argv[2],argc>3?argv[3]:NULL);
-  if (argc>2 && !strcmp(argv[1],"--learntest")) { int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?26*PER+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
+  if (argc>2 && !strcmp(argv[1],"--learntest")) { wordsOnly = !!getenv("WORDS"); int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?NL+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
   void *(*mk)(void) = dlsym(h,"MTDeviceCreateDefault"); int (*go)(void*,int) = dlsym(h,"MTDeviceStart");
@@ -281,9 +305,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }
     [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ typeTick(); }]; if (argc>1 && !strcmp(argv[1],"--on")) setWriting(YES); [NSApp run]; return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
-  NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; BOOL learn = argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
+  NSString *path = [dir stringByAppendingFormat:@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; wordsOnly = argc>1 && !strcmp(argv[1],"--words"); BOOL learn = wordsOnly || argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
   if (learn) { NSString *pd = [[dir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"practice"]; [NSFileManager.defaultManager createDirectoryAtPath:[pd stringByAppendingPathComponent:@"locked"] withIntermediateDirectories:YES attributes:nil error:nil];
-    for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
+    if (wordsOnly) { ls = 0; path = [pd stringByAppendingPathComponent:@"words-1.csv"]; from = doneIn(path); if (from>=ITEMS) { puts("the word practice is finished"); return 0; } printf("word practice, starting at %d of %d\n",from+1,ITEMS); }
+    else for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } if (!wordsOnly) printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
   pad->log = fopen(path.UTF8String,learn?"a":"w"); if (learn && !pad->log) { puts("could not save the practice session"); return 1; } printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
   rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
   BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];

@@ -3,12 +3,15 @@
 #define SESSIONS 3
 #define PER 3                                  // times each letter is asked for in a session
 #define NW 10
-#define ITEMS (26*PER+NW)
+static BOOL wordsOnly; // --words: a separate session of whole words, for training and scoring word reading
+static const char *wordList[] = {"write","dubai","tohraan","about","would","there","their","which","people","into","year","your","know","take","could","them","other","than","then","look","only","come","over","think","also","after","use","two","how","our","work","first","well","way","even","new","want","because","any","these","give","day","most","project","zero","next","fix","queue","jazz","box","video","school","meeting","tomorrow","please","thanks","number","design","simple","working"};
+#define NL (wordsOnly?0:26*PER)                // single letters in this session
+#define ITEMS (wordsOnly?(int)(sizeof wordList/sizeof *wordList):26*PER+NW)
 static const char *hints[26] = {"apple","ball","cat","dog","egg","fish","goat","hat","ink","jam","king","lamp","moon","nose","orange","pen","queen","rain","sun","tree","up","van","water","x-ray","yes","zoo"};
 static const char *sets[SESSIONS][NW] = { {"hello","the","and","you","good","have","work","time","dubai","make"}, {"what","with","from","yes","just","back","quick","very","tohraan","jump"}, {"this","that","they","can","write","some","pencil","love","box","great"} };
 static int ls = -1, li; // session (0-based, -1 = not practising) and item
 static double landT;    // last moment the resting finger was off the trackpad
-static NSString *item(int s, int i) { if (i>=26*PER) return @(sets[s][i-26*PER]);
+static NSString *item(int s, int i) { if (wordsOnly) return @(wordList[i]); if (i>=26*PER) return @(sets[s][i-26*PER]);
   static int order[SESSIONS][26*PER], made[SESSIONS]; if (!made[s]) { made[s] = 1; unsigned r = 7919u*(s+1);   // same shuffled order on every launch, each letter once per round
     for (int b=0;b<PER;b++) { int *o = order[s]+26*b; for (int k=0;k<26;k++) o[k] = k; for (int k=25;k>0;k--) { r = r*1103515245u+12345u; int j = (r>>16)%(k+1), t = o[k]; o[k] = o[j]; o[j] = t; } } }
   return [NSString stringWithFormat:@"%c",'a'+order[s][i]]; }
@@ -21,7 +24,7 @@ static void drawInk(NSData*, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat);
 
 @interface Pad (Learn) - (void)learnTo:(int)i; - (void)learnAt:(double)t; - (void)learnKey:(unichar)c; - (void)drawLearn; - (void)finish; - (void)clear; - (void)mark:(const char*)s; - (void)text:(NSString*)s at:(CGFloat)y size:(CGFloat)z; @end
 @implementation Pad (Learn)
-- (double)wait { return li>=26*PER || !anchor ? 2.5 : 1; }
+- (double)wait { return li>=NL || !anchor ? 2.5 : 1; }
 - (double)since { return MAX(MAX(inkT,pt),anchor?landT:0); }   // the pause restarts when the resting finger comes back, so lifting it mid-letter costs nothing
 - (void)learnTo:(int)i { li = MAX(0,i); [self clear]; inkT = 0; [self mark:li<ITEMS?[NSString stringWithFormat:@"learn_%d_%@",li,item(ls,li)].UTF8String:"learn_end"]; }
 // An item ends after a pause in writing. Lifting the resting finger never ends it.
@@ -33,7 +36,7 @@ static void drawInk(NSData*, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat);
   else if (c==13 && pts.length) { [self finish]; if (pts.length) { [self mark:"learn_ok"]; [self learnTo:li+1]; } } }
 - (void)drawLearn { CGFloat W = self.bounds.size.width, H = self.bounds.size.height; [NSColor.whiteColor setFill]; NSRectFill(self.bounds); NSColor *blue = [NSColor colorWithRed:.1 green:.45 blue:1 alpha:1];
   [[NSColor colorWithWhite:.92 alpha:1] setFill]; NSRectFill(NSMakeRect(0,H-6,W,6)); [blue setFill]; NSRectFill(NSMakeRect(0,H-6,W*li/ITEMS,6));
-  if (li>=ITEMS) { [self text:[NSString stringWithFormat:@"Session %d finished and saved",ls+1] at:H/2 size:34]; [self text:@"Press Q to quit" at:H/2-40 size:18]; return; }
+  if (li>=ITEMS) { [self text:[NSString stringWithFormat:@"%@ finished and saved",wordsOnly?@"Word practice":[NSString stringWithFormat:@"Session %d",ls+1]] at:H/2 size:34]; [self text:@"Press Q to quit" at:H/2-40 size:18]; return; }
   NSString *s = item(ls,li); BOOL word = s.length>1; [self text:word?@"Write this word, one letter at a time":@"Write this letter" at:H-70 size:24];
   void (^put)(NSString*,CGFloat,CGFloat,CGFloat,NSColor*) = ^(NSString *q, CGFloat x, CGFloat y, CGFloat z, NSColor *c) { NSDictionary *a = @{NSFontAttributeName:[NSFont systemFontOfSize:z weight:NSFontWeightMedium],NSForegroundColorAttributeName:c}; NSSize m = [q sizeWithAttributes:a]; [q drawAtPoint:NSMakePoint(x-m.width/2,y-m.height/2) withAttributes:a]; };
   put(s,W*.27,H*.56,word?90:230,NSColor.blackColor); if (!word) put([NSString stringWithFormat:@"small %@, as in %s",s,hints[[s characterAtIndex:0]-'a']],W*.27,H*.3,20,NSColor.grayColor);
@@ -46,7 +49,7 @@ static void drawInk(NSData*, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat);
   NSString *m = hand ? @"PAUSED: your writing hand is touching the trackpad" : !anchor ? @"Rest one finger of your other hand in a bottom corner, and press it firmly" : b0<FIRM ? @"Press your resting finger firmer" : clk-stillT>2.5 ? @"Roll your resting finger a tiny bit" : @"Good. Write big, anywhere on the trackpad";
   BOOL ok = anchor && !hand && b0>=FIRM; put(m,W/2,H*.16,20,ok?[NSColor colorWithRed:.1 green:.5 blue:.25 alpha:1]:[NSColor colorWithRed:.8 green:.35 blue:0 alpha:1]);
   CGFloat v = anchor?MIN(1,b0/220):0; [[NSColor colorWithWhite:.9 alpha:1] setFill]; NSRectFill(NSMakeRect(W/2-150,H*.11,300,10)); [(ok?[NSColor colorWithRed:.15 green:.65 blue:.3 alpha:1]:[NSColor colorWithRed:.95 green:.55 blue:.1 alpha:1]) setFill]; NSRectFill(NSMakeRect(W/2-150,H*.11,300*v,10)); [NSColor.blackColor setFill]; NSRectFill(NSMakeRect(W/2-150+300*FIRM/220.,H*.11-4,2,18));
-  put([NSString stringWithFormat:@"Session %d of %d     %d of %d     Pause to go on     Delete: redo, or go back one     Q: quit and continue later",ls+1,SESSIONS,li+1,ITEMS],W/2,24,13,NSColor.grayColor); }
+  put([NSString stringWithFormat:@"%@     %d of %d     Pause to go on     Delete: redo, or go back one     Q: quit and continue later",wordsOnly?@"Word practice":[NSString stringWithFormat:@"Session %d of %d",ls+1,SESSIONS],li+1,ITEMS],W/2,24,13,NSColor.grayColor); }
 @end
 
 static BOOL reading; static void readItem(Pad *pad, NSMutableString *o, int i, const char *w);
@@ -58,6 +61,14 @@ static int strokes(Pad *pad, const char *path) { if (strstr(path,"locked") && !g
     else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
   fclose(f); for (NSNumber *k in [out.allKeys sortedArrayUsingSelector:@selector(compare:)]) fputs([out[k] UTF8String],stdout); return 0; }
 
+// Session 1's raw readings are gone; only its untrimmed strokes are left. Undo their smoothing, then finish them again with today's
+// correction and trimming. The resting finger's place was not saved: give it (in pad units). Prints strokes like --strokes, then how long the stroke starts are.
+static int refix(Pad *pad, const char *path, double ax, double ay) { FILE *f = fopen(path,"r"); if (!f) return 1; char l[256], w[32], pw[32] = ""; int i, k, pi = -1, pk = -1, st = 0; double t,x,y,p, X = 0, Y = 0, pt = 0, start = 0; BOOL more = YES;
+  while (more) { more = fgets(l,sizeof l,f) && sscanf(l,"%d,%31[a-z],%d,%lf,%lf,%lf,%lf",&i,w,&k,&t,&x,&y,&p)==7; BOOL new = !more || i!=pi || k!=pk;
+    if (new && pk>=0) { pad->down = pad->anchor = YES; pad->ax = ax; pad->ay = ay; [pad finish]; const Pt *q = pad->pts.bytes; long n = pad->pts.length/sizeof(Pt); if (n) { st++; for (long z=0;z<n;z++) { if (z && q[z].t<q->t+.1) start += hypot((q[z].x-q[z-1].x)*MMX,(q[z].y-q[z-1].y)*MMY); if (!getenv("QUIET")) printf("%d,%s,%d,%.4f,%.6f,%.6f,%.2f\n",pi,pw,st,q[z].t,q[z].x*MMX,q[z].y*MMY,q[z].f); } } [pad clear]; }
+    if (!more) break; if (i!=pi) st = 0; x /= MMX; y /= MMY; double a = new?1:1-pow(1-(.15+.5*MIN(1,p/100)),MAX(1,MIN(6,(t-pt)*120))); Pt q = {x,y,p,new,new?x:X+(x-X)/a,new?y:Y+(y-Y)/a,t}; [pad->pts appendBytes:&q length:sizeof q]; X = x; Y = y; pt = t; pi = i; pk = k; strcpy(pw,w); }
+  fclose(f); if (getenv("QUIET")) printf("%.0f\n",start); return 0; }
+
 static int learnTest(Pad *pad, const char *path) { // pretend to write every item, lifting the finger mid-item, quitting half way and going back once
   if (!access(path,F_OK)) { fputs("this check writes a made-up session: give it a file that does not exist yet\n",stderr); return 1; }
   double t = 1000; int bad = 0; ls = 0; pad->log = fopen(path,"a"); [pad learnTo:0];
@@ -66,7 +77,7 @@ static int learnTest(Pad *pad, const char *path) { // pretend to write every ite
   #define LEG(x0,y0,x1,y1) RUN(50,x0+(x1-x0)*u/49.,y0+(y1-y0)*u/49.,80)
   for (int i=0;i<ITEMS;i++) { if (li!=i) { printf("stuck: wanted %d, at %d\n",i,li); return 1; }
     LAND LEG(.4,.8,.45,.4) RUN(20,0,0,0) [pad touchN:0 x:0 y:0 size:0 t:t]; t += .5; [pad learnAt:t]; if (li!=i) bad++;         // finger lifted: must not move on
-    LAND LEG(.5,.8,.45,.4) RUN(20,0,0,0) RUN((i>=26*PER?300:120)+20,0,0,0)
-    if (i==5) { [pad learnKey:127]; if (li!=5) bad++; i--; [pad learnTo:5]; LAND LEG(.4,.8,.45,.4) RUN(170,0,0,0) i++; }
+    LAND LEG(.5,.8,.45,.4) RUN(20,0,0,0) RUN((i>=NL?300:120)+20,0,0,0)
+    if (i==5) { [pad learnKey:127]; if (li!=5) bad++; i--; [pad learnTo:5]; LAND LEG(.4,.8,.45,.4) RUN((i>=NL-1?350:170),0,0,0) i++; }
     if (i==40) { fclose(pad->log); int n = doneIn(@(path)); if (n!=41) { printf("resume says %d\n",n); bad++; } pad->log = fopen(path,"a"); [pad learnTo:n]; } }
   fclose(pad->log); pad->log = NULL; printf("items %d of %d, problems %d, next launch starts at %d\n",li,ITEMS,bad,doneIn(@(path))); return bad; }

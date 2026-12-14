@@ -2,7 +2,7 @@
 import sys,struct,numpy as np
 from sim import rs
 from model import *
-import loop
+import loop,model
 def hand(nets,L):
     """the writer's own alphabet: the sample of each letter the networks find clearest, smoothed, sized to sit on a line"""
     o=[];ln=lambda S:sum(np.hypot(*np.diff(q[:,:2],axis=0).T).sum() for q in S)
@@ -23,6 +23,7 @@ if __name__=='__main__':
     cfg=dict(CFG);dec=dict(DEC)
     for a in sys.argv[2:]:
         k,v=a.split('=');t=cfg if k in cfg else dec;t[k]=type(t[k])(v)
+    model.PATH=cfg['path']
     L=[(w,V) for s in ses for i,w,V in loop.views(s,cfg['view']) if i<78];tr=[(w,S) for w,V in L for S in V];nets=[]
     for k in range(cfg['ens']):
         X,y=simset(cfg,k%3);P,q=personal(tr,cfg,np.random.default_rng(k+7));nets.append(fit(np.r_[X,P],np.r_[y,q],cfg,100*k))

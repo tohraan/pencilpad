@@ -1,6 +1,7 @@
 // Letter reader and word decoder. The same maths as train/sim.py feat() and train/model.py decode(); --read checks that they agree.
 #define RN 14
-#define RD (5*RN*RN+3)
+#define RP 32                 // points along the pen's route
+#define RD (5*RN*RN+3+5*RP)
 typedef struct { NSPoint *p; int n; } Str;
 static struct { int nets, d, h, k; float lm, junk, bonus, oov, oovc, gp; const float *prior, *w; NSData *keep; } M;
 typedef struct { int kid[26]; float end, best; } Node; // end: log chance of the word that stops here (0 = none); best: of the likeliest word from here on
@@ -20,7 +21,14 @@ static void features(const Str *s, int n, float *out) { double lo[2]={1e9,1e9}, 
     for (int i=0;i<k;i++) { int l = MAX(i-1,0), r = MIN(i+1,k-1); double t = atan2((q[r].y-q[l].y)/(r-l),(q[r].x-q[l].x)/(r-l)); int X = floor(q[i].x), Y = floor(q[i].y); double fx = q[i].x-X, fy = q[i].y-Y;
       for (int h=0;h<5;h++) { double co = cos(t-h*M_PI/4), g = h==4?.5:MAX(0,co*co-.5)*2; for (int u=0;u<2;u++) for (int v=0;v<2;v++) m[h][MAX(0,MIN(RN-1,Y+v))][MAX(0,MIN(RN-1,X+u))] += g*(u?fx:1-fx)*(v?fy:1-fy); } }
     free(d); free(q); }
-  for (int i=0;i<5*RN*RN;i++) out[i] = sqrt(((double*)m)[i]); out[RD-3] = (hi[0]-lo[0])/z*2; out[RD-2] = (hi[1]-lo[1])/z*2; out[RD-1] = n*.3; }
+  for (int i=0;i<5*RN*RN;i++) out[i] = sqrt(((double*)m)[i]); out += 5*RN*RN; *out++ = (hi[0]-lo[0])/z*2; *out++ = (hi[1]-lo[1])/z*2; *out++ = n*.3;
+  // the route: points evenly spaced along everything the pen did, lifts included. Place, heading, and whether the pen was in the air
+  int N = 0; for (int a=0;a<n;a++) N += s[a].n; double *d = malloc(N*sizeof *d); NSPoint *q = malloc(N*sizeof *q); char *air = calloc(N,1); int k = 0;
+  for (int a=0;a<n;a++) for (int i=0;i<s[a].n;i++,k++) { q[k] = NSMakePoint((s[a].p[i].x-(lo[0]+hi[0])/2)/z*2,(s[a].p[i].y-(lo[1]+hi[1])/2)/z*2); d[k] = k?d[k-1]+hypot(q[k].x-q[k-1].x,q[k].y-q[k-1].y):0; air[k] = a && !i; }
+  for (int i=0;i<N;i++) d[i] += i*1e-9; double X[RP], Y[RP];
+  for (int i=0,j=0;i<RP;i++) { double u = i==RP-1?d[N-1]:d[N-1]*i/(RP-1); while (j<N-1 && d[j]<u) j++; int b = MAX(1,j); double v = N>1?(u-d[b-1])/(d[b]-d[b-1]):0; if (N<2) b = 0; NSPoint e = q[MAX(0,b-1)]; X[i] = e.x+(q[b].x-e.x)*v; Y[i] = e.y+(q[b].y-e.y)*v; out[4*RP+i] = air[b]*.5; }
+  for (int i=0;i<RP;i++) { int l = MAX(i-1,0), r = MIN(i+1,RP-1); double dx = (X[r]-X[l])/(r-l), dy = (Y[r]-Y[l])/(r-l), h = hypot(dx,dy)+1e-6; out[i] = X[i]*.5; out[RP+i] = Y[i]*.5; out[2*RP+i] = dx/h*.5; out[3*RP+i] = dy/h*.5; }
+  free(d); free(q); free(air); }
 static void letterScores(const Str *s, int n, double *out) { float x[RD]; features(s,n,x); const float *w = M.w; int H = M.h, K = M.k; float h[H];  // adds each network's log chances to out
   for (int a=0;a<M.nets;a++) { const float *b = w+RD*H, *v = b+H, *c = v+H*K; memcpy(h,b,H*sizeof *h); for (int i=0;i<RD;i++) if (x[i]) for (int j=0;j<H;j++) h[j] += x[i]*w[i*H+j];
     double o[K], top = -1e9, sum = 0; for (int k=0;k<K;k++) o[k] = c[k]; for (int j=0;j<H;j++) if (h[j]>0) for (int k=0;k<K;k++) o[k] += h[j]*v[j*K+k];
