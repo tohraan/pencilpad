@@ -5,7 +5,7 @@ from pathlib import Path
 from sim import rs
 ROOT=Path(__file__).resolve().parent.parent
 AZ='abcdefghijklmnopqrstuvwxyz';JUNK=26
-CFG=dict(ens=3,sim=500,per=300,junk=4000,hidden=200,epochs=25,view='both',tail=1.0,path=32,inword=0.)  # best so far; EXPERIMENTS.md says why
+CFG=dict(ens=3,sim=500,per=900,junk=4000,hidden=200,epochs=25,view='both',tail=1.0,path=32,inword=0.)  # best so far; EXPERIMENTS.md says why
 PATH=0      # set from cfg['path']: points along the pen's route added to the picture, so direction and stroke order count
 def route(S,n):
     """n points along the whole route, pen lifts included: place, heading, pen down or up"""

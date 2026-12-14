@@ -23,7 +23,11 @@ Sessions 1 and 2 together: 151 letters (five mislabelled items of session 2 left
 | 12 | pen's route added to the picture (path=32) | 95% | 99% | 14, 12, 11 of 19 | keep |
 | 13 | finger weight change taken out of strokes (SET=fix) | 94% | 99% | 13, 14, 13 of 20 | keep: same reading within noise, cleaner ink |
 | 14 | also learn letters cut out of other words (inword=2.5) | 94% | 99% | 13, 13, 13 of 20, top three 15 instead of 16 | reject for now; try again with the 60 word session |
+| 15 | three times more variants of each own letter (per=900) | 95% (143, 143, 143) | 99% | 14, 13, 15 of 20 | keep: gain is inside the noise, but nothing worse and the app is no slower |
+| 16 | network twice as wide (hidden=400) | 93% (141, 142, 139) | 99% | 13, 13, 14 of 20; wrong characters 28, 26, 18% | reject |
 | - | nearest own sample as an extra voter, weight picked on one session and scored on the other | 144 of 151 against 142 | 99% | not run | reject: two letters is inside the noise |
+
+Round 13 rescored with error rates: wrong characters in words 26, 23, 26%, wrong words 35, 30, 35%. On 151 letters a difference under about 5 is chance, so more rounds on these recordings cannot show a real gain; the next step is more writing.
 
 Before round 11, the session 1 model was scored once on all of session 2, unseen: letters 55 of 78, words 7 of 10.
 
