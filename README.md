@@ -99,6 +99,7 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 - **Your writing hand must stay off the trackpad.** Its push would be mixed into the Pencil's.
 - **Type reads small letters a to z only.** No capitals, digits or punctuation.
 - **Marks do not scroll** with the page under them.
+- **The trackpad size is fixed in the code** (143 x 85 mm). Other MacBook models will probably draw at the wrong scale ([#3](https://github.com/tohraan/pencilpad/issues/3)).
 - **It relies on a private Apple framework** (`MultitouchSupport`), so a macOS update can break it, and it cannot go on the App Store.
 
 ## How it is built
