@@ -1,5 +1,5 @@
 // Draw on the MacBook trackpad with any stylus, using the trackpad's force centroid (where the push is centred).
-// Read-only use of Apple's private MultitouchSupport. Posts no system events.
+// Reads the trackpad through Apple's private MultitouchSupport; the only setting it changes is the click. Draw and Type send pen and key events to the app in front.
 // Switches the trackpad's own click off while open and back on at quit. After a crash: ./PencilPad --clickon
 // Build: ./build.sh
 #import <Cocoa/Cocoa.h>
@@ -299,8 +299,8 @@ int main(int argc, char **argv) { @autoreleasepool {
   trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
   if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) { // the product: menu bar, floating strip, typing. Nothing written here is recorded, except words the user corrects
-    NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { puts("model missing"); return 1; } loadHand(res);
-    FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
+    NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { M.nets = 0; puts("no reader: Mark and Draw only"); } else loadHand(res);
+    FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine && M.nets) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
     clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
     static dispatch_source_t q[3]; int sg[] = {SIGINT,SIGTERM,SIGHUP}; for (int i=0;i<3;i++) { signal(sg[i],SIG_IGN); q[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sg[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(q[i],^{ [NSApp terminate:nil]; }); dispatch_resume(q[i]); }
     buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }

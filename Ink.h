@@ -10,8 +10,8 @@ static NSColor *inkColour(int i) { CGFloat c[5][3] = {{.08,.09,.11},{.10,.42,.98
 static NSMutableArray *marks(void) { return inks[front] ?: (inks[front] = [NSMutableArray array]); }
 static void keep(void) { NSMutableArray *u = undos[front] ?: (undos[front] = [NSMutableArray array]); [u addObject:[marks() copy]]; if (u.count>60) [u removeObjectAtIndex:0]; }
 static void undo(void) { NSMutableArray *u = undos[front]; if (!u.count) return; inks[front] = [u.lastObject mutableCopy]; [u removeLastObject]; inkView.needsDisplay = YES; }
-static int mode(void) { return getenv("MODE") ? atoi(getenv("MODE")) : [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"][front] intValue]; }
-static void setMode(int m) { NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"] mutableCopy] ?: [NSMutableDictionary dictionary]; d[front] = @(m); [NSUserDefaults.standardUserDefaults setObject:d forKey:@"modes"]; [pad clear]; seen = 0; guess = nil; }
+static int mode(void) { int m = getenv("MODE") ? atoi(getenv("MODE")) : [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"][front] intValue]; return m==WORDS && !M.nets ? MARK : m; } // typing needs a trained reader
+static void setMode(int m) { if (m==WORDS && !M.nets) { say(@"Typing needs a reader trained on your writing. See the README"); return; } NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"] mutableCopy] ?: [NSMutableDictionary dictionary]; d[front] = @(m); [NSUserDefaults.standardUserDefaults setObject:d forKey:@"modes"]; [pad clear]; seen = 0; guess = nil; }
 
 // The same stroke, evenly spaced and lightly smoothed, in screen points. Uses the trimmed stroke unless trimming took a real piece of it.
 static NSData *lastStroke(NSData *d) { const Pt *p = d.bytes; long n = d.length/sizeof(Pt), s = n-1; if (n<1) return nil; while (s>0 && !p[s].start) s--; return [d subdataWithRange:NSMakeRange(s*sizeof(Pt),(n-s)*sizeof(Pt))]; }

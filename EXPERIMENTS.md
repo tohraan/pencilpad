@@ -1,4 +1,6 @@
 # Improvement loop log
+All numbers come from one writer on one MacBook Air. The recordings are private and not in this repository.
+
 Session 1 only. Letters: 78, each scored by a model that never saw that round of 26. Words: 10, never trained on. Three seeds each.
 
 | Round | Change | Letters first | Top three | Words first (of 10) | Decision |
@@ -35,8 +37,8 @@ Best: `python3 loop.py "name" ses=1,2` (defaults in model.py; corrected strokes 
 Caveat: rounds 2-10 were chosen on the same 10 words, so expect some of the word gain to shrink on new writing.
 Known causes left: f/d, k/b/x, y/g, e/a mix-ups (only 2 training examples per letter in each test); "work" was recorded as 2 strokes, so letters ran together.
 Next: session 2, rerun rounds 1, 5 and 6 with ses=1,2; then split run-together strokes; then capitals, digits, punctuation.
-Export a session: `./PencilPad --strokes practice/session-N.csv > data/sN.csv`, and with `HC=0 TC=0 TURN=0` in front to `data/sN-notrim.csv`. **Session 1 cannot be exported again:** its raw readings were overwritten on 2026-12-13 when a check was run on the real file. Its strokes are safe in `data/s1.csv` and `data/s1-notrim.csv` (read-only, copies in `data/backup`).
-After a new session: export both files, `python3 loop.py "name" ses=1,2`, `python3 export.py 1,2`, `python3 parity.py 2`, `../build.sh`.
+**Session 1 cannot be exported again:** its raw readings were overwritten on 2026-12-13 when a check was run on the real file. Its strokes are safe in `data/`.
+After a new session: `train/prepare.sh N`, then in `train/`: `python3 loop.py "name" ses=1,2`, `python3 export.py 1,2`, `python3 parity.py 2`, then `./build.sh`.
 
 # Ink over any app (Ink.h)
 Replay check: `./PencilPad --inktest practice/session-N.csv [sheet.png]`. Plays a recording through the live path, finger included.
@@ -48,7 +50,6 @@ Replay check: `./PencilPad --inktest practice/session-N.csv [sheet.png]`. Plays 
 | 3 | untrimmed only if the trimmed-off start is over 8.5 mm and bends (length over 1.4 x its span) | d, q, y restored, few stray hooks | keep |
 | 4 | finger must land on an empty trackpad and not slide 4 mm | session 2: 5 of 15 letters got no ink | reject |
 | 5 | finger may land as another touch lifts, and may slide until it rests for 0.12 s | 15 of 15 letters have ink; 37,853 normal touch readings triggered nothing | keep |
-
 | 6 | finger weight change worked out and taken away near landing and lifting (`steady`) | traced strokes: start error 6.00 to 5.49 mm, end middle 2.32 to 2.18 mm; wobble worst tenth 0.532 to 0.542 mm | keep: false lead-in lines gone |
 | 7 | same correction on the live stroke | 173 strokes, none without ink, slowest step 0.2 ms | keep |
 

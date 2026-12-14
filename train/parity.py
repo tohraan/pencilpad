@@ -1,4 +1,4 @@
-"""Does the app read exactly like the trainer? python3 parity.py 1"""
+"""Does the app read exactly like the trainer? python3 parity.py 1   Fails if any answer differs."""
 import sys,struct,subprocess,numpy as np,loop,model as m
 s=int(sys.argv[1]);b=(m.ROOT/'model.bin').read_bytes();n,d,h,k=struct.unpack('<4i',b[4:20]);v=np.frombuffer(b[44:],'<f4');prior=v[:104].reshape(26,4);v=v[104:];nets=[];m.PATH=m.CFG['path']
 for _ in range(n):
@@ -13,3 +13,4 @@ for i,w,V in loop.views(s,'both'):
     if py!=c: diff+=1;print('differs',w,py,c)
 print('items',len(A),'| largest letter-score difference %.4f'%worst,'| different answers',diff)
 D.sort();print('median',D[len(D)//2][0],'largest',D[-4:])
+sys.exit(int(diff>0 or worst>.01))

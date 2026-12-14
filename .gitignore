@@ -13,3 +13,7 @@ model.bin
 words.txt
 hand.txt
 my-words.txt
+# private working notes
+CLAUDE.md
+.claude/
+build/

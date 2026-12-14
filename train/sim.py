@@ -1,7 +1,8 @@
 """Simulated letters with trackpad faults, and the picture features the network reads."""
 import json,math,re,sys,numpy as np
+from pathlib import Path
 rng=np.random.default_rng(0)  # replaced per seed by model.simset
-src=open('/Users/tohraan/Projects/pencil-trackpad/Trace.h').read()
+src=open(Path(__file__).resolve().parent.parent/'Trace.h').read()
 G={m[0]:m[1] for m in re.findall(r"\{'(.)',[\d.]+,\"([^\"]+)\"\}",src)}
 G.update({'c':"a .5 .5 .45 .5 50 310",'d':"A .45 .5 .4 .5 0 360 M .85 1.8 L .85 0",'f':"a .55 1.5 .3 .3 60 180 L .25 0 M 0 1 L .55 1",'g':"A .45 .5 .4 .5 0 360 M .85 1 L .85 -.4 a .45 -.4 .4 .35 0 -150",
 'j':"M .3 1 L .3 -.4 a .05 -.4 .25 .3 0 -120 M .3 1.4 L .31 1.43",'k':"M .05 1.8 L .05 0 M .65 1 L .05 .45 L .7 0",'m':"M .05 1 L .05 0 M .05 .6 a .3 .6 .25 .4 180 0 L .55 0 M .55 .6 a .8 .6 .25 .4 180 0 L 1.05 0",
