@@ -7,9 +7,10 @@ typedef struct { CGFloat x, y, w; } Dot; // screen points from the bottom left, 
 static CFMachPortRef keyTap; static double frameT; static BOOL pressed;
 static NSPanel *glass, *bar; static NSView *inkView, *liveView, *barView; static NSMutableDictionary *inks, *undos; static NSString *front = @"none"; static int tool, colour = 1; static BOOL whole, whitePage, held, wasHeld, cand; static NSRect box; static CGPoint hold, boxPtr = {-1,-1}; static double firstT, landT0, landX, landY, clearT; static int lastN; static dispatch_queue_t penQ; static NSData *going;
 static NSColor *inkColour(int i) { CGFloat c[5][3] = {{.08,.09,.11},{.10,.42,.98},{.90,.18,.16},{.10,.62,.32},{.98,.75,.05}}; return [NSColor colorWithSRGBRed:c[i][0] green:c[i][1] blue:c[i][2] alpha:1]; }
+static NSRect desk; static void inkShow(void);   // the display the ink is on, in screen points
 static NSMutableArray *marks(void) { return inks[front] ?: (inks[front] = [NSMutableArray array]); }
 static void keep(void) { NSMutableArray *u = undos[front] ?: (undos[front] = [NSMutableArray array]); [u addObject:[marks() copy]]; if (u.count>60) [u removeObjectAtIndex:0]; }
-static void undo(void) { NSMutableArray *u = undos[front]; if (!u.count) return; inks[front] = [u.lastObject mutableCopy]; [u removeLastObject]; inkView.needsDisplay = YES; }
+static void undo(void) { NSMutableArray *u = undos[front]; if (!u.count) return; inks[front] = [u.lastObject mutableCopy]; [u removeLastObject]; inkShow(); }
 static int mode(void) { int m = getenv("MODE") ? atoi(getenv("MODE")) : [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"][front] intValue]; return m==WORDS && !M.nets ? MARK : m; } // typing needs a trained reader
 static void setMode(int m) { if (m==WORDS && !M.nets) { say(@"Typing needs a reader trained on your writing. See the README"); return; } NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"modes"] mutableCopy] ?: [NSMutableDictionary dictionary]; d[front] = @(m); [NSUserDefaults.standardUserDefaults setObject:d forKey:@"modes"]; [pad clear]; seen = 0; guess = nil; }
 
@@ -30,6 +31,21 @@ static void paint(NSData *d, int tl, NSColor *c) { const Dot *p = d.bytes; long 
   else for (long i=0;i<n-1;i++) { CGContextSetLineWidth(g,p[i].w); if (i) { CGContextMoveToPoint(g,MID(i-1,i)); CGContextAddQuadCurveToPoint(g,p[i].x,p[i].y,MID(i,i+1)); } else { CGContextMoveToPoint(g,p[0].x,p[0].y); CGContextAddLineToPoint(g,MID(0,1)); } if (i==n-2) CGContextAddLineToPoint(g,p[n-1].x,p[n-1].y); CGContextStrokePath(g); }
   CGContextRestoreGState(g); }
 static void paintMarks(void) { for (int pass=0;pass<2;pass++) for (Mark *m in inks[front]) if ((m->tool!=HIGH)==pass) paint(m->d,m->tool,inkColour(m->col)); } // highlighter under the pen
+// Finished ink is kept as a picture, so a new stroke costs one stroke and not all of them. The picture knows which marks are in it and mends only where that differs from
+// the marks there are now, so undo, erase, clear and changing app need nothing special. Another display or sharpness starts it afresh.
+static CGContextRef inkPic; static NSArray *inkIn; static CGFloat inkScale; static NSRect inkDesk;
+static void inkDrop(void) { CGContextRelease(inkPic); inkPic = NULL; }
+static NSRect inkMend(CGFloat scale) { NSArray *now = [inks[front] copy] ?: @[]; NSRect d = NSZeroRect; BOOL fresh = !inkPic || scale!=inkScale || !NSEqualRects(desk,inkDesk);
+  if (fresh) { inkDrop(); inkScale = scale; inkDesk = desk; inkIn = @[]; CGColorSpaceRef c = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); inkPic = CGBitmapContextCreate(NULL,ceil(desk.size.width*scale),ceil(desk.size.height*scale),8,0,c,kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Host); CGColorSpaceRelease(c); if (!inkPic) return desk; CGContextScaleCTM(inkPic,scale,scale); CGContextTranslateCTM(inkPic,-desk.origin.x,-desk.origin.y); }
+  NSSet *was = [NSSet setWithArray:inkIn], *is = [NSSet setWithArray:now]; BOOL top = YES; for (Mark *m in inkIn) if (![is containsObject:m]) { top = NO; d = NSUnionRect(d,bounds(m->d)); }
+  long i = 0; for (Mark *m in now) { if (![was containsObject:m]) { d = NSUnionRect(d,bounds(m->d)); top &= m->tool!=HIGH && i>=inkIn.count; } i++; }
+  if (!NSIsEmptyRect(d)) { [NSGraphicsContext saveGraphicsState]; NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:inkPic flipped:NO]; CGContextSaveGState(inkPic); d = NSIntegralRect(d);
+    if (top) { for (long k=inkIn.count;k<now.count;k++) { Mark *m = now[k]; paint(m->d,m->tool,inkColour(m->col)); } }   // only new pen strokes, which lie above everything
+    else { CGContextClipToRect(inkPic,d); CGContextClearRect(inkPic,d); for (int pass=0;pass<2;pass++) for (Mark *m in now) if ((m->tool!=HIGH)==pass && NSIntersectsRect(bounds(m->d),d)) paint(m->d,m->tool,inkColour(m->col)); }
+    CGContextRestoreGState(inkPic); [NSGraphicsContext restoreGraphicsState]; }
+  inkIn = now; return fresh ? desk : d; }
+static CGFloat sharp(void) { return inkView.window.backingScaleFactor ?: 2; }
+static void inkShow(void) { if (dry) return; NSRect d = inkMend(sharp()); if (!NSIsEmptyRect(d)) [inkView setNeedsDisplayInRect:d]; }   // after any change to the marks
 static void copyInk(void) { NSRect r = NSZeroRect; for (Mark *m in marks()) r = NSUnionRect(r,bounds(m->d)); if (NSIsEmptyRect(r)) { say(@"No ink to copy"); return; } r = NSIntegralRect(NSInsetRect(r,-12,-12)); NSBitmapImageRep *b = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:r.size.width*2 pixelsHigh:r.size.height*2 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0]; b.size = r.size;
   [NSGraphicsContext saveGraphicsState]; NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:b]; [NSColor.whiteColor setFill]; NSRectFill(NSMakeRect(0,0,r.size.width,r.size.height)); CGContextTranslateCTM(NSGraphicsContext.currentContext.CGContext,-r.origin.x,-r.origin.y); paintMarks(); [NSGraphicsContext restoreGraphicsState];
   NSData *png = [b representationUsingType:NSBitmapImageFileTypePNG properties:@{}]; if (dry) { [png writeToFile:@(getenv("COPY")?:"/dev/null") atomically:NO]; return; } NSPasteboard *q = NSPasteboard.generalPasteboard; [q clearContents]; [q setData:png forType:NSPasteboardTypePNG]; say(@"Ink copied. Paste it with Command-V"); }
@@ -64,7 +80,7 @@ static void fingerAt(int n, double x, double y, double t) { frameT = t; if (n==0
 static void pressAt(double f, double t) { if (!cand || held || f<40 || t-landT0<.12) return; held = wasHeld = YES; if (keyTap) CGEventTapEnable(keyTap,true); if (!dry) CGWarpMouseCursorPosition(hold); if (hypot(hold.x-boxPtr.x,hold.y-boxPtr.y)>6) boxPtr = hold; placeBox(); }
 
 static void eraseAlong(NSData *d) { const Dot *p = d.bytes; long n = d.length/sizeof(Dot); NSMutableArray *gone = [NSMutableArray array]; for (Mark *m in marks()) { NSRect r = NSInsetRect(bounds(m->d),-6,-6); BOOL hit = NO; for (long i=0;i<n && !hit;i++) if (NSPointInRect(NSMakePoint(p[i].x,p[i].y),r)) { const Dot *q = m->d.bytes; for (long k=0;k<m->d.length/sizeof(Dot);k++) if (hypot(q[k].x-p[i].x,q[k].y-p[i].y)<9+q[k].w/2) { hit = YES; break; } } if (hit) [gone addObject:m]; }
-  if (gone.count) { keep(); [marks() removeObjectsInArray:gone]; inkView.needsDisplay = YES; } }
+  if (gone.count) { keep(); [marks() removeObjectsInArray:gone]; inkShow(); } }
 static double BEND = 1.4; // a lead-in is nearly straight. If the piece trimmed off the start is longer than this times its own span, it was real writing
 static NSData *best(NSData *s, NSData *u) { if (!u.length) return s; const Pt *p = u.bytes, *q = s.bytes; long n = u.length/sizeof(Pt), k = 0; double L = 0; while (k<n-1 && p[k+1].t<=q->t) { k++; L += hypot((p[k].x-p[k-1].x)*MMX,(p[k].y-p[k-1].y)*MMY); }
   double C = hypot((p[k].x-p->x)*MMX,(p[k].y-p->y)*MMY); return L>8.5 && L>BEND*C ? u : s; }
@@ -79,11 +95,11 @@ static void inkAt(double t) { // called 60 times a second in Mark and Draw
   while (a<n) { long b = a+1, fb = fa+1; while (b<n && !p[b].start) b++; while (fb<m && !f[fb].start) fb++; NSData *s = [NSData dataWithBytes:p+a length:(b-a)*sizeof(Pt)], *u = fa<m?[NSData dataWithBytes:f+fa length:(fb-fa)*sizeof(Pt)]:nil; s = best(s,u); a = b; fa = fb;
     NSData *d = clean(s,.8); if (!d) continue; if (mode()==MARK && tool==ERASE) { eraseAlong(d); continue; }
     if (mode()==DRAW) { const Dot *z = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; sentEnd = NSMakePoint(z->x,z->y); sentApp = front; dry ? (void)(going = d) : sendStroke(d); continue; }
-    Mark *k = [Mark new]; k->d = d; k->tool = tool; k->col = colour; keep(); [marks() addObject:k]; inkView.needsDisplay = YES; }
+    Mark *k = [Mark new]; k->d = d; k->tool = tool; k->col = colour; keep(); [marks() addObject:k]; inkShow(); }
   [pad clear]; }
 
 @interface InkView : NSView @end
-@implementation InkView - (void)drawRect:(NSRect)r { if (whitePage) { [NSColor.whiteColor setFill]; NSRectFill(r); } paintMarks(); } @end
+@implementation InkView - (void)drawRect:(NSRect)r { if (whitePage) { [NSColor.whiteColor setFill]; NSRectFill(r); } inkMend(sharp()); if (!inkPic) { paintMarks(); return; } CGContextRef g = NSGraphicsContext.currentContext.CGContext; CGContextSaveGState(g); CGContextClipToRect(g,r); CGImageRef i = CGBitmapContextCreateImage(inkPic); CGContextDrawImage(g,desk,i); CGImageRelease(i); CGContextRestoreGState(g); } @end
 static CGFloat barTop = 70; static double slowFrame;
 static void pill(NSString *s, CGFloat x, CGFloat y) { NSDictionary *a = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSForegroundColorAttributeName:NSColor.whiteColor}; NSSize z = [s sizeWithAttributes:a]; [[NSColor colorWithWhite:.12 alpha:.88] setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x-z.width/2-12,y-z.height/2-6,z.width+24,z.height+12) xRadius:13 yRadius:13] fill]; [s drawAtPoint:NSMakePoint(x-z.width/2,y-z.height/2) withAttributes:a]; }
 static void faint(NSData *d, int tl, NSColor *c) { CGContextRef g = NSGraphicsContext.currentContext.CGContext; CGContextSaveGState(g); CGContextSetAlpha(g,.6); CGContextBeginTransparencyLayer(g,NULL); paint(d,tl,c); CGContextEndTransparencyLayer(g); CGContextRestoreGState(g); } // a stroke not finished yet
@@ -120,7 +136,7 @@ static BOOL inkKey(unichar c, BOOL click) { int m = mode(); switch (c) { case 'm
 static CGFloat barWidth(void) { CGFloat a = 46; for (int i=0;i<NB;i++) a += btn[i].sym?30:12; return a; }
 static NSPanel *panel(NSRect r, int level) { NSPanel *p = [[NSPanel alloc] initWithContentRect:r styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO]; p.level = level; p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hidesOnDeactivate = NO; p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorStationary; return p; }
 static void endPen(void) { if (penQ) dispatch_sync(penQ,^{}); } // never quit with the pen still down
-static void buildInk(void) { atexit(endPen); inks = [NSMutableDictionary dictionary]; undos = [NSMutableDictionary dictionary]; NSRect s = NSScreen.screens[0].frame; s.origin = NSZeroPoint; inkView = [[InkView alloc] initWithFrame:s]; liveView = [[LiveView alloc] initWithFrame:s]; if (dry) return;
+static void buildInk(void) { atexit(endPen); inks = [NSMutableDictionary dictionary]; undos = [NSMutableDictionary dictionary]; NSRect s = NSScreen.screens[0].frame; s.origin = NSZeroPoint; desk = s; inkView = [[InkView alloc] initWithFrame:s]; liveView = [[LiveView alloc] initWithFrame:s]; if (dry) return;
   glass = panel(s,NSStatusWindowLevel-1); glass.ignoresMouseEvents = YES; glass.hasShadow = NO; NSView *v = [[NSView alloc] initWithFrame:s]; v.wantsLayer = YES; [v addSubview:inkView]; [v addSubview:liveView]; glass.contentView = v;
   CGFloat w = barWidth(), low = NSScreen.screens[0].visibleFrame.origin.y+10; barTop = low+44; bar = panel(NSMakeRect((s.size.width-w)/2,low,w,44),NSStatusWindowLevel); bar.hasShadow = YES; NSVisualEffectView *e = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,w,44)]; e.material = NSVisualEffectMaterialPopover; e.state = NSVisualEffectStateActive; e.wantsLayer = YES; e.layer.cornerRadius = 14; e.layer.masksToBounds = YES; barView = [[BarView alloc] initWithFrame:e.bounds]; [e addSubview:barView]; bar.contentView = e;
   void (^now)(NSRunningApplication*) = ^(NSRunningApplication *a) { if (a.processIdentifier==getpid()) return; front = a.bundleIdentifier ?: a.localizedName ?: @"none"; whitePage = NO; [pad clear]; seen = 0; guess = nil; refresh(); }; now(NSWorkspace.sharedWorkspace.frontmostApplication);

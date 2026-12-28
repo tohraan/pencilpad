@@ -6,7 +6,7 @@ static double playT;
 static int line(int a, int b, int n, double hx, double hy, double extra, BOOL silent) { [pad clear]; [pad forget]; letGo(); lastN = 0; wasHeld = NO; double t = playT += 10; int most = 0;
   for (int i=-60;i<110;i++) { t += 1/120.; BOOL odd = i>=a && i<b, pen = i>=0 && i<80; double g = odd && n==0 && extra<0 ? 0 : 150, p = pen?80:0, e = odd && extra>0 ? extra : 0, x = .3+.4*MAX(0,i)/80, y = .6, f = p+g+e;
     int k = odd?n:1; double tx = odd?hx:.92, ty = odd?hy:.1; fingerAt(k,tx,ty,t); [pad touchN:k x:tx y:ty size:1 t:t];
-    if (!(odd && silent)) { pressAt(f,t); [pad forceX:f?(x*p+.92*g+.5*e)/f:0 y:f?(y*p+.1*g+.3*e)/f:0 f:f t:t]; } if (i%2) { look(t); if (pad->down && !pad->waiting && t-pad->lastT>.07) [pad finish]; } if (i>=a && i<b+4 && !held) most++; }
+    if (!(odd && silent)) { pressAt(f,t); [pad forceX:f?(x*p+.92*g+.5*e)/f:0 y:f?(y*p+.1*g+.3*e)/f:0 f:f t:t]; } if (i%2) { look(t); if ([pad quiet:t]) [pad finish]; } if (i>=a && i<b+4 && !held) most++; }
   [pad finish]; playT = t; return most; }
 static double offLine(void) { const Pt *p = pad->pts.bytes; double w = 0; for (long i=0;i<pad->pts.length/sizeof(Pt);i++) w = MAX(w,fabs(p[i].y-.6)*MMY); return w; }
 static void testTouches(void) {
@@ -21,6 +21,20 @@ static void testTouches(void) {
   Touch q[3] = {0}; double x,y,s; q[0].x = .5; q[0].y = .5; q[0].state = 4; q[1].x = .9; q[1].y = .1; q[1].state = 4; q[2].x = .6; q[2].y = .5; q[2].state = 2;
   check(contacts(q,3,&x,&y,&s)==2 && x>.8,@"hovering is not a touch, and the finger in the corner is found behind the hand"); q[1].state = 7; check(contacts(q,3,&x,&y,&s)==1 && x<.6,@"finger leaving, hand staying: reported as gone");
   q[0].state = q[2].state = 6; check(contacts(q,3,&x,&y,&s)==0,@"only lingering contacts: none"); for (int i=0;i<3;i++) q[i].state = 99; check(contacts(q,3,&x,&y,&s)==3,@"unknown states: count them all"); }
+// Redraw. Made-up strokes across the page; the kept picture must equal painting everything, whatever is done to the marks.
+static Mark *madeUp(int tl) { static unsigned r = 7; 
+  #define RND(n) ((r = r*1103515245u+12345u)>>8)%(n)
+  Mark *m = [Mark new]; m->tool = tl; m->col = RND(5); NSMutableData *d = [NSMutableData dataWithLength:150*sizeof(Dot)]; Dot *p = d.mutableBytes; double x = 100+RND(1200), y = 100+RND(700), a = RND(6), b = (RND(100)-50)/400.; for (int i=0;i<150;i++) { p[i] = (Dot){x,y,tl==HIGH?15:2+sin(i*.1)}; x += 1.1*cos(a); y += 1.1*sin(a); a += b; } m->d = d; return m; }
+static int unlike(void) { size_t n = CGBitmapContextGetBytesPerRow(inkPic)*CGBitmapContextGetHeight(inkPic); NSData *a = [NSData dataWithBytes:CGBitmapContextGetData(inkPic) length:n]; inkDrop(); inkMend(inkScale); const unsigned char *p = a.bytes, *q = CGBitmapContextGetData(inkPic); int worst = 0; for (size_t i=0;i<n;i++) worst = MAX(worst,abs(p[i]-q[i])); return worst; }
+static double msOf(void (^f)(void)) { double z = CFAbsoluteTimeGetCurrent(); f(); return (CFAbsoluteTimeGetCurrent()-z)*1000; }
+static void testRedraw(void) { NSString *was = front; desk = NSMakeRect(0,0,1470,956);
+  for (int n=500;n<=1000;n+=500) { [marks() removeAllObjects]; while (marks().count<n) [marks() addObject:madeUp(PEN)]; inkDrop(); double all = msOf(^{ inkMend(2); }), one = 0, high; for (int i=0;i<20;i++) { [marks() addObject:madeUp(PEN)]; one = MAX(one,msOf(^{ inkMend(2); })); }
+    [marks() addObject:madeUp(HIGH)]; high = msOf(^{ inkMend(2); }); [marks() removeObjectAtIndex:n/2]; double gone = msOf(^{ inkMend(2); }); CGContextRef g = CGBitmapContextCreate(NULL,2940,1912,8,0,CGColorGetColorSpace(NSColor.whiteColor.CGColor),kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Host);
+    g ? 0 : (void)(g = CGBitmapContextCreate(NULL,2940,1912,8,0,CGBitmapContextGetColorSpace(inkPic),kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Host)); CGContextScaleCTM(g,2,2); InkView *v = [[InkView alloc] initWithFrame:desk]; [NSGraphicsContext saveGraphicsState]; NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:g flipped:NO]; double show = msOf(^{ [v drawRect:NSMakeRect(300,300,200,150)]; }); [NSGraphicsContext restoreGraphicsState]; CGContextRelease(g);
+    check(one<all/5,[NSString stringWithFormat:@"%d strokes: all %.0f ms, one more pen stroke %.1f ms at most, highlighter %.1f ms, one taken away %.1f ms, showing it %.1f ms",n,all,one,high,gone,show]); }
+  int worst = 0; [marks() removeAllObjects]; for (int i=0;i<60;i++) { int k = i%10; keep(); if (k==4 && marks().count>3) [marks() removeObjectAtIndex:marks().count/2]; else if (k==6) { undo(); undo(); } else if (i==33) [marks() removeAllObjects]; else if (k==8) front = [front isEqual:@"other"]?was:@"other"; else [marks() addObject:madeUp(k%3==1?HIGH:PEN)]; if (i==45) desk = NSMakeRect(-200,100,1200,800); inkMend(i>50?1:2); if (i%5==4 || k==6) worst = MAX(worst,unlike()); }
+  check(worst<=1,[NSString stringWithFormat:@"adding, erasing, undoing, clearing, changing app, display and sharpness: the kept picture is right (largest difference %d of 255)",worst]); front = was; [inks removeAllObjects]; [undos removeAllObjects]; inkDrop(); desk = NSMakeRect(0,0,1470,956);
+  line(200,200,0,0,0,0,NO); pad->down = YES; pad->lastT = 5; pad->heard = 5; arrived = 5; BOOL a = [pad quiet:5.2]; arrived = 5.19; BOOL b = [pad quiet:5.2]; check(a && !b,@"the timer ends a stroke when nothing comes, not when readings are queued"); pad->down = NO; arrived = 0; }
 static int appTest(void) { dry = YES; front = @"test"; buildInk(); hold = boxPtr = CGPointMake(700,500); placeBox();
-  testTouches();
+  testTouches(); testRedraw();
   printf("app checks %d, problems %d\n",checks,wrong); return wrong>0; }
