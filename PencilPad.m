@@ -254,6 +254,15 @@ static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now
 static NSString *lockFile(void) { const char *t = getenv("GUARDFILE"); NSString *d = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad"]; if (t) return [@(t) stringByAppendingString:@".lock"]; [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]; return [d stringByAppendingPathComponent:@"lock"]; }
 static BOOL onlyOne(double wait) { int f = open(lockFile().fileSystemRepresentation,O_RDWR|O_CREAT|O_CLOEXEC,0600); if (f<0) return YES; while (flock(f,LOCK_EX|LOCK_NB)) { if (wait<=0) { close(f); return NO; } usleep(50000); wait -= .05; } return YES; }
 
+// Killed by force, the app cannot give the click back. So a small shell waits for the app to end, by any means: its input closes. Then it runs --guard, unless told "q" for a normal quit.
+// It ends right after, and does nothing if another copy is already open. Being a shell, it is not hit by "killall PencilPad".
+static int guardPipe = -1; static void guardBye(void) { if (guardPipe>=0) { write(guardPipe,"q\n",2); close(guardPipe); guardPipe = -1; } }
+static pid_t startGuard(void) { int p[2]; if (pipe(p)) return 0; fcntl(p[1],F_SETFD,FD_CLOEXEC); fcntl(p[1],F_SETNOSIGPIPE,1); extern char **environ; pid_t id = 0; posix_spawn_file_actions_t a; posix_spawn_file_actions_init(&a); posix_spawn_file_actions_adddup2(&a,p[0],0); for (int i=1;i<3;i++) posix_spawn_file_actions_addopen(&a,i,"/dev/null",O_WRONLY,0);
+  posix_spawnattr_t t; posix_spawnattr_init(&t); posix_spawnattr_setflags(&t,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETSID); char *v[] = {"sh","-c","read q || exec \"$0\" --guard",(char*)NSBundle.mainBundle.executablePath.fileSystemRepresentation,NULL};
+  int bad = posix_spawn(&id,"/bin/sh",&a,&t,v,environ); posix_spawn_file_actions_destroy(&a); posix_spawnattr_destroy(&t); close(p[0]); if (bad) { close(p[1]); return 0; } guardPipe = p[1]; atexit(guardBye); return id; }
+static int guardEnd(void) { if (!onlyOne(0)) return 0; const char *test = getenv("GUARDFILE"); if (test) { close(open(test,O_CREAT|O_WRONLY,0600)); return 0; } // tests leave a file instead of touching the click
+  void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW); void *(*mk)(void) = h?dlsym(h,"MTDeviceCreateDefault"):NULL; setClick = h?dlsym(h,"MTDeviceSetSystemForceResponseEnabled"):NULL; trackpad = mk?mk():NULL; clickOn(); return 0; }
+
 static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
 void filmLog(const char *s) { [pad mark:s]; }
 
@@ -264,6 +273,8 @@ static BOOL padStart(void) { if (!mtMake || getenv("PLAY")) return YES; if (trac
 static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
 
 int main(int argc, char **argv) { @autoreleasepool {
+  if (argc>1 && !strcmp(argv[1],"--guard")) return guardEnd();   // no window server, no Dock icon
+  if (argc>2 && !strcmp(argv[1],"--apptest")) return victim(argv[2]);
   [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
   pad = [[Pad alloc] initWithFrame:NSMakeRect(0,0,1000,666)]; pad->step = pad->tr = -1; [pad clear]; if (getenv("HC")) HC = atof(getenv("HC")); if (getenv("TC")) TC = atof(getenv("TC")); if (getenv("TURN")) TURN = atof(getenv("TURN")); if (getenv("LEAD")) LEAD = atof(getenv("LEAD")); if (getenv("HT")) HT = atof(getenv("HT"));
   if (argc>2 && !strcmp(argv[1],"--alonetest")) { // runs the --alone steps at once, silently and without the trackpad, and checks that each one is saved
@@ -336,7 +347,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!onlyOne(2)) { puts("PencilPad is already open"); return 0; } // before anything touches the click. The wait is for a guard that is just finishing
     NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { M.nets = 0; puts("no reader: Mark and Draw only"); } else loadHand(res);
     FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine && M.nets) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
-    clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
+    startGuard(); clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
     static dispatch_source_t q[3]; int sg[] = {SIGINT,SIGTERM,SIGHUP}; for (int i=0;i<3;i++) { signal(sg[i],SIG_IGN); q[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sg[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(q[i],^{ [NSApp terminate:nil]; }); dispatch_resume(q[i]); }
     buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }
     mtMake = mk; mtStart = go; mtStop = dlsym(h,"MTDeviceStop"); mtTouch = rt; mtForce = rf;
@@ -351,7 +362,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
   w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];
   [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n){ [NSApp terminate:nil]; }];
-  atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
+  startGuard(); atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
   for (int i=0;i<3;i++) { signal(sig[i],SIG_IGN); src[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sig[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(src[i],^{ [NSApp terminate:nil]; }); dispatch_resume(src[i]); }
   if (setClick) setClick(dev,false); BOOL off = getClick && !getClick(dev); printf("trackpad click is %s\n",off?"OFF until you quit":"still ON"); fflush(stdout); [pad mark:off?"click_off":"click_on"];
   if (argc>1 && !strcmp(argv[1],"--film") && filmOpen(pad,dir)) [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n){ filmClose(); }];

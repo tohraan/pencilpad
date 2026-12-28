@@ -58,7 +58,7 @@ These keys work only while the finger is resting:
 | 1 to 5 | Colour | W | White page behind the ink |
 | B | Move the box to the pointer | | |
 
-PencilPad turns the trackpad's click off while you write and back on afterwards. If the click ever stays off, run `./PencilPad --clickon`.
+PencilPad turns the trackpad's click off while you write and back on afterwards. If the app is killed by force, a small helper puts the click back within a second. If the click ever stays off, run `./PencilPad --clickon`.
 
 ## Teach it your handwriting (Type mode)
 
