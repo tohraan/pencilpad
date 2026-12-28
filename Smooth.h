@@ -4,7 +4,7 @@
 // A lighter push makes a noisier reading, and a reading far off the path counts less (Student t). Only the ink uses this: the letter reader keeps the points it was trained on.
 static double SK = 11, S0 = .02;        // noise of a reading: mm x push units, and never below this many mm
 static double SQ = 1e7, SV = 3, SN = 4; // how freely the pen may change its acceleration at 100 mm/s (mm^2/s^5), the power of speed it falls with below that (slow lines are held steadier), tail: smaller trusts odd readings less
-static double WQ = 0, W0 = 0, WT = .05; // finger tremor: how fast its weight changes (units^2/s), usual size at the start (units), seconds after which a change is forgotten
+static double WQ = 200, W0 = 2, WT = .05; // finger tremor: how fast its weight changes (units^2/s), usual size at the start (units), seconds after which a change is forgotten
 enum { PASSES = 4 };
 typedef struct { double s[7], P[7][7], T, G, h[2], K[2][7], e[2], S[2]; } Kal; // as expected before this reading: state, its covariance. Then the step, what is left of the finger change, and how x and y corrected it
 static void smooth(Pt *p, long n, BOOL anchor, double ax, double ay) { static const int at[2] = {0,3}; double A[2] = {ax*MMX,ay*MMY};
