@@ -36,11 +36,11 @@ static BOOL quiet; static void speak(const char *s) { if (steps!=alone || quiet)
 #define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
 #define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
 #define GAP MAX(0.07,3.2*dt) // a stroke only ends after this long without a usable reading (longer when the trackpad is in slow mode)
-@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; } @end
+@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; BOOL waiting; int waitN, low; double waitT, waitX, waitY, waitS; NSMutableData *late; } @end
 static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
-@interface Pad () - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
+@interface Pad () - (void)settle:(double)t; - (void)forget; - (void)touched:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)reading:(double)x y:(double)y f:(double)f t:(double)t; - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
 #include "Learn.h"
 #include "Reader.h"
 @implementation Pad
@@ -62,12 +62,22 @@ static int cmpD(const void*, const void*);
 - (void)begin { [self clear]; step = 0; stepEnd = CFAbsoluteTimeGetCurrent()+steps[0].secs; [self mark:steps[0].name]; speak(steps[0].text); }
 - (void)tick { double now = clk = CFAbsoluteTimeGetCurrent();
   if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; if (steps==alone) { puts("TEST COMPLETE: every step was recorded"); fflush(stdout); } speak("All done. Thank you"); if (steps==alone) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{ [NSApp terminate:nil]; }); } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; speak(steps[step].text); } }
-  if (down && now-lastT>GAP) [self finish];
+  [self settle:now]; if (down && !waiting && now-lastT>GAP) [self finish];
   if (down) filmInk(); [self pageAt:now]; [self traceAt:now]; if (ls>=0) [self learnAt:now];
   static double next; if (trackpad && getClick && now>next) { next = now+1; if (getClick(trackpad)) { [self mark:"click_is_on"]; } else [self mark:"click_is_off"]; }
   self.needsDisplay = YES; }
+// The touch count flickers: the resting finger vanishes for a few frames, or the writing hand brushes the pad. Wait before believing it.
+// Finger gone: its readings are kept, and used if it comes back. Something else touching: its push is mixed in, so those readings are dropped.
+#define DROPOUT .15
+#define BRUSH .08
 - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
   if (log) fprintf(log,"%.4f,T,%d,%.4f,%.4f,%.3f\n",t,n,x,y,s);
+  [self settle:t]; if (anchor && touches==1 && !(n==1 && CORNER(x,y))) { if (!waiting) { waiting = YES; waitT = t; low = 0; late = [NSMutableData data]; } if (n) late = nil; waitN = n; waitX = x; waitY = y; waitS = s; return; }
+  if (waiting) { NSData *q = late; const Pt *p = q.bytes; long k = q.length/sizeof(Pt); waiting = NO; late = nil; if (down && !k) lastT = MIN(t,lastT+t-waitT); for (long i=0;i<k;i++) [self reading:p[i].x y:p[i].y f:p[i].f t:p[i].t]; }
+  [self touched:n x:x y:y size:s t:t]; }
+- (void)settle:(double)t { if (!waiting || (low<3 && t-waitT<=(waitN>1?BRUSH:DROPOUT))) return; waiting = NO; late = nil; [self touched:waitN x:waitX y:waitY size:waitS t:waitT]; } // it lasted. A finger that really lifts takes its push along: three weak readings settle it early
+- (void)forget { waiting = anchor = based = hand = NO; late = nil; touches = 0; } // no touch is known any more
+- (void)touched:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
   if (n==0 && touches) liftT = t; touches = n;
   if (n!=1 || hypot((x-qx)*143,(y-qy)*85)>.15) { stillT = t; qx = x; qy = y; }
   // A touch outside the bottom corners is the writing hand. Its weight swamps the Pencil, so never use it as the resting finger.
@@ -80,6 +90,9 @@ static int cmpD(const void*, const void*);
 // reading (not just the finger's weight) also cancels any wrong zero the trackpad has picked up.
 - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t {
   if (log) fprintf(log,"%.4f,F,%.4f,%.4f,%.1f,\n",t,x,y,f);
+  [self settle:t]; if (!waiting) { [self reading:x y:y f:f t:t]; return; }
+  clk = t; if (!late) return; if (f<.5*b0) { low++; return; } low = 0; Pt r = {x,y,f}; r.t = t; [late appendBytes:&r length:sizeof r]; }
+- (void)reading:(double)x y:(double)y f:(double)f t:(double)t {
   if (t-prevF<.06) dt = dt ? dt*.8+(t-prevF)*.2 : t-prevF; prevF = t;   // the pad drops from ~120 to ~30 readings/s once the finger is still for ~4 s
   clk = t; if (down && t-lastT>GAP) [self finish];
   // The trackpad's own click: force freezes for ~3 readings while the motor fires and the position jumps. Skip ~55 ms and let the curve bridge it.
@@ -223,7 +236,12 @@ static Pad *pad; static NSPanel *strip; static BOOL writing;
 static void readItem(Pad *pad, NSMutableString *o, int i, const char *w) { static double G[MAXS][MAXG+1][26]; NSArray *r = readWord(pad->pts,pad->full,NO,G); [o appendFormat:@"%d,%s,%@,",i,w,[r componentsJoinedByString:@" "]];
   for (int k=0;k<26;k++) [o appendFormat:@"%.4f ",G[0][1][k]]; [o appendString:@"\n"]; }
 static void fingerAt(int n, double x, double y, double t); static void pressAt(double f, double t);
-static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x = n?t[0].x:0, y = n?t[0].y:0, s = n?t[0].size:0, now = CFAbsoluteTimeGetCurrent();
+// What the app is told about the contacts: how many, and where the resting finger is. If none is in a corner, the finger is gone: say "one, elsewhere", however many there are.
+// Apple's states: 1 starting, 2 hovering, 3 making contact, 4 touching, 5 breaking contact, 6 lingering, 7 leaving. Only 3 to 5 touch. If no state makes sense, count them all.
+static int contacts(const Touch *t, int n, double *x, double *y, double *s) { static double lx, ly; int k = 0, at = -1, first = -1; BOOL known = NO; double best = 1e9; for (int i=0;i<n;i++) known |= t[i].state>=1 && t[i].state<=7;
+  for (int i=0;i<n;i++) { if (known && (t[i].state<3 || t[i].state>5)) continue; k++; if (first<0) first = i; double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<best) { best = d; at = i; } }
+  if (!k) { *x = *y = *s = 0; return 0; } if (at<0) { at = first; k = 1; } else { lx = t[at].x; ly = t[at].y; } *x = t[at].x; *y = t[at].y; *s = t[at].size; return k; }
+static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s, now = CFAbsoluteTimeGetCurrent(); n = contacts(t,n,&x,&y,&s);
   static int last; if (strip && writing && last!=1 && n==1 && CORNER(x,y) && setClick) setClick(trackpad,false); last = n;   // at once, before the finger presses hard enough to click
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = CFAbsoluteTimeGetCurrent();
@@ -233,6 +251,7 @@ static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSM
 void filmLog(const char *s) { [pad mark:s]; }
 
 #include "Type.h"
+#include "AppTest.h"
 static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
 
 int main(int argc, char **argv) { @autoreleasepool {
@@ -295,6 +314,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>2 && !strcmp(argv[1],"--inktest")) return inkTest(argv[2],argc>3?argv[3]:NULL);
   if (argc>2 && !strcmp(argv[1],"--learntest")) { wordsOnly = !!getenv("WORDS"); int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?NL+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
+  if (argc>1 && !strcmp(argv[1],"--apptest")) return appTest();
   // From here on the trackpad is live. A mistyped or missing option must never get this far
   if (argc>1 && !strncmp(argv[1],"--",2)) { const char *live[] = {"--app","--on","--film","--trace","--alone","--learn","--words","--clickon"}; BOOL ok = NO; for (int i=0;i<8;i++) ok |= !strcmp(argv[1],live[i]); if (!ok) { fprintf(stderr,"unknown option, or something missing after it: %s\n",argv[1]); return 2; } }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);

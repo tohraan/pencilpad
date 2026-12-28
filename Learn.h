@@ -28,7 +28,7 @@ static void drawInk(NSData*, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat);
 - (double)since { return MAX(MAX(inkT,pt),anchor?landT:0); }   // the pause restarts when the resting finger comes back, so lifting it mid-letter costs nothing
 - (void)learnTo:(int)i { li = MAX(0,i); [self clear]; inkT = 0; [self mark:li<ITEMS?[NSString stringWithFormat:@"learn_%d_%@",li,item(ls,li)].UTF8String:"learn_end"]; }
 // An item ends after a pause in writing. Lifting the resting finger never ends it.
-- (void)learnAt:(double)t { if (!anchor) landT = t; if (li>=ITEMS || down || !pts.length || t-[self since]<[self wait]) return;
+- (void)learnAt:(double)t { [self settle:t]; if (!anchor) landT = t; if (li>=ITEMS || down || !pts.length || t-[self since]<[self wait]) return;
   if (inkLength(pts)<6) { [self clear]; [self mark:"learn_stray"]; return; }                                  // a touch by accident, not a letter
   [self mark:"learn_ok"]; [self learnTo:li+1]; }
 - (void)learnKey:(unichar)c { if (c=='q') { [NSApp terminate:nil]; return; }

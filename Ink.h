@@ -56,7 +56,8 @@ static void sendStroke(NSData *d) { if (IsSecureEventInputEnabled()) { say(@"Pas
 static void placeBox(void) { NSRect s = NSScreen.screens[0].frame; CGSize mm = CGDisplayScreenSize(CGMainDisplayID()); CGFloat k = whole ? MIN(s.size.width/MMX,s.size.height/MMY) : s.size.width/MAX(1,mm.width), w = k*MMX, h = k*MMY, x = whole?(s.size.width-w)/2:boxPtr.x-w/2, y = whole?(s.size.height-h)/2:s.size.height-boxPtr.y-h/2; box = NSMakeRect(MAX(0,MIN(s.size.width-w,x)),MAX(0,MIN(s.size.height-h,y)),w,h); }
 static CGPoint pointer(void) { CGEventRef e = CGEventCreate(NULL); CGPoint p = CGEventGetLocation(e); CFRelease(e); return p; }
 static void letGo(void) { if (cand || held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; }
-static void fingerAt(int n, double x, double y, double t) { frameT = t; if (n==0) letGo();
+static void look(double t) { [pad settle:t]; if (held && !pad->anchor) letGo(); } // the hold lasts as long as the pad believes in the finger, so both ride through the same flickers
+static void fingerAt(int n, double x, double y, double t) { frameT = t; if (n==0 && !held) letGo();
   else if (lastN!=1 && n==1 && !held && CORNER(x,y)) { cand = YES; landT0 = firstT = t; landX = x; landY = y; if (!dry) { hold = pointer(); if (setClick) setClick(trackpad,false); } }
   else if (cand && !held) { if (n>1 || !CORNER(x,y)) letGo(); else if (hypot((x-landX)*MMX,(y-landY)*MMY)>2) { if (!dry && t-firstT>.4) hold = pointer(); landT0 = t; landX = x; landY = y; } } // still sliding: wait until it rests
   lastN = n; }
