@@ -92,7 +92,7 @@ static int cmpD(const void*, const void*);
   BOOL strong = p>=18, ok = strong && !(anchor && hypot((x-ax)*1.68,y-ay)<.16);
   if (ok) { total++; double m = TRACING?.3:.05; if (x<-m||x>1+m||y<-m||y>1+m) { off++; ok = NO; } }
   if (!ok) { if (anchor && !down) { double away = hypot(((mx-bx)-ax*p)*1.68,(my-by)-ay*p); // push that did not come from where the finger is
-    double k = p>0 && away>2.5 ? .005 : strong?.3:.1;       // so a slow Pencil press is not learned as finger weight
+    double k = p>0 && away>MAX(2.5,.12*p) ? .005 : strong?.3:.1;       // so a slow Pencil press is not learned as finger weight
     b0 += k*(f-b0); bx += k*(mx-bx); by += k*(my-by); } return; }
   double n120 = MAX(1,MIN(6,(t-pt)*120)), pa = t-pt<.15?1-pow(.75,n120):1; px += pa*(x-px); py += pa*(y-py); pt = t;   // live pointer follows any press
   if (!down && p<ink) return;                  // light press: move the pointer, leave no ink
