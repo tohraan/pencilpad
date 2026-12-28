@@ -27,8 +27,10 @@ def build(src, tmp, patch=()):
     if '// Scoring only (eval/run.sh)' in theirs: theirs = theirs[:theirs.index('// Scoring only (eval/run.sh)')]+theirs[theirs.index('static void onCrash('):].replace(hook, '')
     if re.search(r'\*\s*drawn\b', theirs): player = player.replace('[pad->pts copy]', '[pad->drawn copy]')   # builds that keep finished ink apart from the letter reader's points
     live = re.search(r'- \(void\)draw \{.*?if \(pad->down\) \{ (.*?\bNSData \*d = [^;]*;)', inkh, re.S); gap = re.search(r'if \(pad->down && now-pad->lastT>(.*?)\) \[pad finish\];', typ); at = '  if (argc>2 && !strcmp(argv[1],"--inktest"))'
+    if not gap and 'if ([pad quiet:now]) [pad finish];' in typ and '- (BOOL)quiet:' in theirs:   # newer builds keep the rule in one method
+        player, k = re.subn(r'pad->down && t-pad->lastT>/\*gap\*/.*?/\*gap\*/', '[pad quiet:t]', player); gap = k == 1 or None
     if not live or not gap or theirs.count(at) != 1 or theirs.count('static void onCrash(') != 1: raise SystemExit(f'{src}: cannot find '+('how LiveView draws the live stroke (it must make NSData *d inside "if (pad->down) {")' if not live else 'the rule in typeTick that ends a stroke' if not gap else 'where to add the player in PencilPad.m')+'. Ask the QA engineer to adapt build() in eval/run.py')
-    player = re.sub(r'/\*live\*/.*?/\*live\*/', lambda m: live.group(1), player, flags=re.S); player = re.sub(r'/\*gap\*/.*?/\*gap\*/', lambda m: re.sub(r'\bnow\b', 't', gap.group(1)), player)
+    player = re.sub(r'/\*live\*/.*?/\*live\*/', lambda m: live.group(1), player, flags=re.S); player = player if gap is True else re.sub(r'/\*gap\*/.*?/\*gap\*/', lambda m: re.sub(r'\bnow\b', 't', gap.group(1)), player)
     open(os.path.join(d, 'PencilPad.m'), 'w').write(theirs.replace('static void onCrash(', player+'static void onCrash(').replace(at, hook+at))
     r = subprocess.run(['sh', 'build.sh'], cwd=d, capture_output=True, text=True)
     if not os.path.exists(os.path.join(d, 'PencilPad')): raise SystemExit('build failed:\n'+(r.stdout+r.stderr)[-1500:])
