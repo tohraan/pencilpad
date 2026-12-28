@@ -69,7 +69,7 @@ static NSData *best(NSData *s, NSData *u) { if (!u.length) return s; const Pt *p
   double C = hypot((p[k].x-p->x)*MMX,(p[k].y-p->y)*MMY); return L>8.5 && L>BEND*C ? u : s; }
 static NSPoint sentEnd; static NSString *sentApp;   // where the last stroke sent to an app ended, and which app
 static BOOL lastEnd(NSPoint *e) { // the exact last point of the last finished stroke
-  if (mode()==DRAW) { *e = sentEnd; return [sentApp isEqual:front]; } NSData *d = ((Mark*)marks().lastObject)->d; if (!marks().count || !d.length) return NO; const Dot *p = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; *e = NSMakePoint(p->x,p->y); return YES; }
+  if (mode()==DRAW) { *e = sentEnd; return [sentApp isEqual:front]; } Mark *k = marks().lastObject; if (!k || !k->d.length) return NO; NSData *d = k->d; const Dot *p = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; *e = NSMakePoint(p->x,p->y); return YES; }
 static void inkAt(double t) { // called 60 times a second in Mark and Draw
   if (pad->down) { if (held && tool==ERASE && mode()==MARK) eraseAlong(clean(lastStroke(pad->pts),0)); return; }
   if (!pad->pts.length) return; if (!wasHeld) { [pad clear]; return; }
