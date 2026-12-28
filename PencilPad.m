@@ -1,6 +1,6 @@
 // Draw on the MacBook trackpad with any stylus, using the trackpad's force centroid (where the push is centred).
 // Reads the trackpad through Apple's private MultitouchSupport; the only setting it changes is the click. Draw and Type send pen and key events to the app in front.
-// Switches the trackpad's own click off while open and back on at quit. After a crash: ./PencilPad --clickon
+// Switches the trackpad's own click off while a finger rests to write (the recording tools: while open) and back on after. After a crash: ./PencilPad --clickon
 // Build: ./build.sh
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
@@ -244,7 +244,6 @@ static int contacts(const Touch *t, int n, double *x, double *y, double *s) { st
   for (int i=0;i<n;i++) { if (known && (t[i].state<3 || t[i].state>5)) continue; k++; if (first<0) first = i; double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<best) { best = d; at = i; } }
   if (!k) { *x = *y = *s = 0; return 0; } if (at<0) { at = first; k = 1; } else { lx = t[at].x; ly = t[at].y; } *x = t[at].x; *y = t[at].y; *s = t[at].size; return k; }
 static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s, now = CFAbsoluteTimeGetCurrent(); n = contacts(t,n,&x,&y,&s);
-  static int last; if (strip && writing && last!=1 && n==1 && CORNER(x,y) && setClick) setClick(trackpad,false); last = n;   // at once, before the finger presses hard enough to click
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = arrived = CFAbsoluteTimeGetCurrent();
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; pressAt(k.force,now); } [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }

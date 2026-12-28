@@ -71,16 +71,20 @@ static void sendStroke(NSData *d) { if (IsSecureEventInputEnabled()) { say(@"Pas
 // The resting finger: landing in a bottom corner and pressing there turns the trackpad into paper. Anywhere else it stays a normal trackpad.
 static void placeBox(void) { NSRect s = NSScreen.screens[0].frame; CGSize mm = CGDisplayScreenSize(CGMainDisplayID()); CGFloat k = whole ? MIN(s.size.width/MMX,s.size.height/MMY) : s.size.width/MAX(1,mm.width), w = k*MMX, h = k*MMY, x = whole?(s.size.width-w)/2:boxPtr.x-w/2, y = whole?(s.size.height-h)/2:s.size.height-boxPtr.y-h/2; box = NSMakeRect(MAX(0,MIN(s.size.width-w,x)),MAX(0,MIN(s.size.height-h,y)),w,h); }
 static CGPoint pointer(void) { CGEventRef e = CGEventCreate(NULL); CGPoint p = CGEventGetLocation(e); CFRelease(e); return p; }
-static void letGo(void) { if (cand || held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; }
+// A click in a corner is held back until it is clear what the finger is doing: a quick one is passed on, one that comes from settling down to write is not.
+static CGEventRef early; static NSMutableArray *posted; // tests look at `posted`
+static void post(CGEventRef e) { CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); if (dry) [posted addObject:@(CGEventGetType(e))]; else CGEventPost(kCGHIDEventTap,e); }
+static void clickLater(BOOL real) { if (!early) return; if (real) { post(early); pressed = YES; } CFRelease(early); early = NULL; }
+static void letGo(void) { clickLater(YES); if (held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; }
 static BOOL boxSet, firm; // the box has its place for this session; the finger has been firm enough during this hold
 static NSString *hint(void) { if (!held) firm = NO; else if (pad->b0>=FIRM) firm = YES; // what is wrong, if anything. Never while writing, except the one thing that stops the ink
   if (pad->hand) return @"Your writing hand is touching the trackpad"; if (pad->down || pad->clk-pad->inkT<3) return nil; if (pad->b0<(firm?.7:1)*FIRM) return @"Press your resting finger firmer"; return pad->dt>.02 && pad->clk-pad->stillT>2.5 ? @"Roll your resting finger a tiny bit" : nil; } // only if readings really come slowly: rolling bends the ink
 static void look(double t) { [pad settle:t]; if (held && !pad->anchor) letGo(); } // the hold lasts as long as the pad believes in the finger, so both ride through the same flickers
 static void fingerAt(int n, double x, double y, double t) { frameT = t; if (n==0 && !held) letGo();
-  else if (lastN!=1 && n==1 && !held && CORNER(x,y)) { cand = YES; landT0 = firstT = t; landX = x; landY = y; if (!dry) { hold = pointer(); if (setClick) setClick(trackpad,false); } }
+  else if (lastN!=1 && n==1 && !held && CORNER(x,y)) { cand = YES; landT0 = firstT = t; landX = x; landY = y; if (!dry) hold = pointer(); }
   else if (cand && !held) { if (n>1 || !CORNER(x,y)) letGo(); else if (hypot((x-landX)*MMX,(y-landY)*MMY)>2) { if (!dry && t-firstT>.4) hold = pointer(); landT0 = t; landX = x; landY = y; } } // still sliding: wait until it rests
   lastN = n; }
-static void pressAt(double f, double t) { if (!cand || held || f<40 || t-landT0<.12) return; held = wasHeld = YES; if (keyTap) CGEventTapEnable(keyTap,true); if (!dry) CGWarpMouseCursorPosition(hold); if (!boxSet) { boxSet = YES; boxPtr = hold; } placeBox(); } // the box stays where it was first put, until B
+static void pressAt(double f, double t) { if (!cand || held || f<40 || t-landT0<.12) return; held = wasHeld = YES; clickLater(NO); if (setClick) setClick(trackpad,false); if (keyTap) CGEventTapEnable(keyTap,true); if (!dry) CGWarpMouseCursorPosition(hold); if (!boxSet) { boxSet = YES; boxPtr = hold; } placeBox(); } // the box stays where it was first put, until B
 
 static void eraseAlong(NSData *d) { const Dot *p = d.bytes; long n = d.length/sizeof(Dot); NSMutableArray *gone = [NSMutableArray array]; for (Mark *m in marks()) { NSRect r = NSInsetRect(bounds(m->d),-6,-6); BOOL hit = NO; for (long i=0;i<n && !hit;i++) if (NSPointInRect(NSMakePoint(p[i].x,p[i].y),r)) { const Dot *q = m->d.bytes; for (long k=0;k<m->d.length/sizeof(Dot);k++) if (hypot(q[k].x-p[i].x,q[k].y-p[i].y)<9+q[k].w/2) { hit = YES; break; } } if (hit) [gone addObject:m]; }
   if (gone.count) { keep(); [marks() removeObjectsInArray:gone]; inkShow(); } }

@@ -46,6 +46,8 @@ static void writeAt(Pad *p, double t) { if (p->down) { usedT = t; return; } int 
 // While the resting finger is down, the trackpad must not move the pointer, click or scroll. Our own pen strokes carry a tag and pass.
 static CGEventRef onEvent(CGEventTapProxy x, CGEventType k, CGEventRef e, void *u) { if (k==kCGEventTapDisabledByTimeout || k==kCGEventTapDisabledByUserInput) { if (writing) CGEventTapEnable(tap,true); return e; }
   if (!writing || CGEventGetIntegerValueField(e,kCGEventSourceUserData)==MINE) return e; if (held && k==kCGEventLeftMouseUp && pressed) { pressed = NO; return e; } // a click that began before the finger settled must still end
+  if (cand && !held && k==kCGEventLeftMouseDown) { clickLater(NO); early = CGEventCreateCopy(e); return NULL; }
+  if (early && (k==kCGEventLeftMouseUp || k==kCGEventLeftMouseDragged)) { clickLater(YES); if (k==kCGEventLeftMouseUp) pressed = NO; else cand = NO; CGEventRef c = CGEventCreateCopy(e); post(c); CFRelease(c); return NULL; } // after the button went down, in that order
   if (!held) { if (k==kCGEventLeftMouseDown) pressed = YES; else if (k==kCGEventLeftMouseUp) pressed = NO; return e; } if (k==kCGEventMouseMoved || k==kCGEventLeftMouseDragged) if (!going) CGWarpMouseCursorPosition(hold); return NULL; }
 // Runs only while the resting finger is down, so ordinary typing never passes through PencilPad.
 static CGEventRef onKey(CGEventTapProxy x, CGEventType k, CGEventRef e, void *u) { if (k==kCGEventTapDisabledByTimeout || k==kCGEventTapDisabledByUserInput) { if (held) CGEventTapEnable(keyTap,true); return e; }
