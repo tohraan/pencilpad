@@ -5,6 +5,8 @@
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
 #include <stdbool.h>
+#include <spawn.h>
+#include <sys/file.h>
 BOOL filmOpen(NSView *pad, NSString *dir); void filmKey(unichar c); void filmClose(void); void filmInk(void); NSString *filmStatus(void); // Film.m
 static void *trackpad; static int (*setClick)(void*,bool); static bool (*getClick)(void*);
 static void clickOn(void) { if (trackpad && setClick) setClick(trackpad,true); }
@@ -248,6 +250,10 @@ static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s,
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = arrived = CFAbsoluteTimeGetCurrent();
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; pressAt(k.force,now); } [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
 
+// One app at a time: the one holding this lock. It ends with the process, however that ends.
+static NSString *lockFile(void) { const char *t = getenv("GUARDFILE"); NSString *d = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad"]; if (t) return [@(t) stringByAppendingString:@".lock"]; [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]; return [d stringByAppendingPathComponent:@"lock"]; }
+static BOOL onlyOne(double wait) { int f = open(lockFile().fileSystemRepresentation,O_RDWR|O_CREAT|O_CLOEXEC,0600); if (f<0) return YES; while (flock(f,LOCK_EX|LOCK_NB)) { if (wait<=0) { close(f); return NO; } usleep(50000); wait -= .05; } return YES; }
+
 static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
 void filmLog(const char *s) { [pad mark:s]; }
 
@@ -327,6 +333,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
   if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) { // the product: menu bar, floating strip, typing. Nothing written here is recorded, except words the user corrects
+    if (!onlyOne(2)) { puts("PencilPad is already open"); return 0; } // before anything touches the click. The wait is for a guard that is just finishing
     NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { M.nets = 0; puts("no reader: Mark and Draw only"); } else loadHand(res);
     FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine && M.nets) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
     clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
