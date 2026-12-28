@@ -43,7 +43,7 @@ Without an Apple Development certificate the app is signed ad hoc, and macOS may
 
 1. Press **Control-Option-P** to switch on.
 2. Point at the place you want to write, using the trackpad as usual.
-3. Rest a finger in a bottom corner and press fairly firmly. A box the size of the real trackpad appears, and the light turns green.
+3. Rest a finger in a bottom corner and press fairly firmly. A box the size of the real trackpad appears, and the light turns green. It stays there until you switch off; to move it, lift the finger, point somewhere else, rest the finger again and press B.
 4. Write with the Pencil.
 5. Lift the finger. The trackpad is normal again, and the ink stays.
 
@@ -56,6 +56,7 @@ These keys work only while the finger is resting:
 | H | Highlighter | C | Copy ink as a picture |
 | E | Eraser | F | Life-size box or whole screen |
 | 1 to 5 | Colour | W | White page behind the ink |
+| B | Move the box to the pointer | | |
 
 PencilPad turns the trackpad's click off while you write and back on afterwards. If the click ever stays off, run `./PencilPad --clickon`.
 
