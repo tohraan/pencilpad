@@ -307,7 +307,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     printf("reached the end: %s\n",pad->tr==nTasks?"yes":"NO"); fclose(pad->log); return 0; }
   if (argc>3 && !strcmp(argv[1],"--score")) { // recording.csv out.png: expected (blue) against actual (black), with distances
     FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d; int i = -1; NSImage *sheet = [[NSImage alloc] initWithSize:NSMakeSize(1800,4*298)]; NSMutableDictionary *got = [NSMutableDictionary dictionary];
-    while (fgets(l,sizeof l,f)) { int k; if (sscanf(l,"%lf,P,trace_%d",&t,&k)==2) { i = k; pad->tr = i; [pad clear]; } else if (strstr(l,"trace_redo")) [pad clear]; else if (strstr(l,"trace_ok") && i>=0) { [pad finish]; score(i,pad->pts); got[@(i)] = [pad->pts copy]; i = -1; }
+    while (row(l,sizeof l,f)) { int k; if (sscanf(l,"%lf,P,trace_%d",&t,&k)==2) { i = k; pad->tr = i; [pad clear]; } else if (strstr(l,"trace_redo")) [pad clear]; else if (strstr(l,"trace_ok") && i>=0) { [pad finish]; score(i,pad->pts); got[@(i)] = [pad->pts copy]; i = -1; }
       else if (strstr(l,"trace_skip") && i>=0) { printf("%-14s skipped\n",tasks[i].name); i = -1; }
       else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
     [sheet lockFocus]; [NSColor.whiteColor setFill]; NSRectFill(NSMakeRect(0,0,1800,1192)); int cell = 0;
@@ -321,7 +321,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>5 && !strcmp(argv[1],"--replay")) { // recording.csv out.png from to (CFAbsoluteTime)
     if (getenv("PAGE")) openPage(); FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d, t0 = atof(argv[4]), t1 = atof(argv[5]);
     pad->noFilter = getenv("NOFILTER")!=NULL; if (getenv("INK")) pad->ink = atof(getenv("INK"));
-    while (fgets(l,sizeof l,f)) { if ((t=atof(l))<t0||t>t1) continue;
+    while (row(l,sizeof l,f)) { if ((t=atof(l))<t0||t>t1) continue;
       if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; [pad pageAt:t]; }
     [pad finish]; if (pad->page) { [pad commit]; printf("words %lu\n",pad->words.count); } const Pt *q = pad->pts.bytes; int jumps = 0, strokes = 0; for (long i=0;i<(long)(pad->pts.length/sizeof(Pt));i++) { if (q[i].start) strokes++;
       else if (q[i].t-q[i-1].t<.02 && hypot((q[i].rx-q[i-1].rx)*143,(q[i].ry-q[i-1].ry)*85)>6) jumps++; }
@@ -342,6 +342,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   void (*rt)(void*,void*) = dlsym(h,"MTRegisterContactFrameCallback"); int (*rf)(void*,void*) = dlsym(h,"MTRegisterForceCentroidCallback");
   void *dev = mk&&go&&rt&&rf ? mk() : NULL; if (!dev) { puts("trackpad not available"); return 1; }
   trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
+  int (*size)(void*,int*,int*) = dlsym(h,"MTDeviceGetSensorSurfaceDimensions"); int wide = 0, high = 0; if (size && !size(dev,&wide,&high)) setSize(wide/100.,high/100.);
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
   if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) { // the product: menu bar, floating strip, typing. Nothing written here is recorded, except words the user corrects
     if (!onlyOne(2)) { puts("PencilPad is already open"); return 0; } // before anything touches the click. The wait is for a guard that is just finishing
@@ -358,6 +359,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (wordsOnly) { ls = 0; path = [pd stringByAppendingPathComponent:@"words-1.csv"]; from = doneIn(path); if (from>=ITEMS) { puts("the word practice is finished"); return 0; } printf("word practice, starting at %d of %d\n",from+1,ITEMS); }
     else for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } if (!wordsOnly) printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
   pad->log = fopen(path.UTF8String,learn?"a":"w"); if (learn && !pad->log) { puts("could not save the practice session"); return 1; } printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
+  if (MMX!=143 || MMY!=85) [pad mark:[NSString stringWithFormat:@"pad_%.2f_%.2f",MMX,MMY].UTF8String];
   rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
   BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
   w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];

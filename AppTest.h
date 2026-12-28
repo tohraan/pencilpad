@@ -78,6 +78,7 @@ static void testGuard(void) { extern char **environ; NSString *tmp = [NSTemporar
     for (int i=0;i<100 && !w;i++) { usleep(20000); w = [[NSString stringWithContentsOfFile:pf encoding:NSUTF8StringEncoding error:nil] intValue]; } BOOL alive = k==1 || (w && !kill(w,0)); int mine = -1; if (k==2) { kill(v,SIGSTOP); unlink([g stringByAppendingString:@".lock"].UTF8String); mine = onlyOne(0); } // a fresh lock file, held by us, as the new copy
     if (k!=1) kill(v,SIGKILL); int st; waitpid(v,&st,0); BOOL gone = NO; for (int i=0;i<100 && !gone;i++) { usleep(20000); gone = w && kill(w,0) && errno==ESRCH; } BOOL did = !access(g.UTF8String,F_OK); check(w && alive && gone && did==(k==0),say[k]); }
   unsetenv("GUARDFILE"); [NSFileManager.defaultManager removeItemAtPath:tmp error:nil]; }
+static void testSize(void) { BOOL a = setSize(142.67,85.09) && MMX==143 && MMY==85, b = !setSize(0,0) && !setSize(14267,8509) && !setSize(85,143) && !setSize(NAN,85) && MMX==143; check(a && b,@"this Mac's 142.67 x 85.09 counts as 143 x 85, nonsense is ignored"); FILE *f = tmpfile(); char l[256]; fputs("5.0,P,pad_160.00_99.50,,,\n5.1,F,.1,.1,3,\n",f); rewind(f); int n = 0; while (row(l,sizeof l,f)) n++; fclose(f); check(n==2 && MMX==160 && MMY==99.5,@"a recording from another trackpad brings its size"); setSize(143,85); }
 static int appTest(void) { dry = YES; front = @"test"; buildInk(); hold = boxPtr = CGPointMake(700,500); placeBox();
-  testTouches(); testRedraw(); testOnce(); testCorner(); testAway(); testKeep(); testAccess(); testGuard();
+  testTouches(); testRedraw(); testOnce(); testCorner(); testAway(); testKeep(); testAccess(); testGuard(); testSize();
   printf("app checks %d, problems %d\n",checks,wrong); return wrong>0; }
