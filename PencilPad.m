@@ -36,7 +36,7 @@ static BOOL quiet; static void speak(const char *s) { if (steps!=alone || quiet)
 #define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
 #define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
 #define GAP MAX(0.07,3.2*dt) // a stroke only ends after this long without a usable reading (longer when the trackpad is in slow mode)
-@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; } @end
+@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; NSMutableData *drawn; } @end // drawn: finished strokes as ink. pts and full: the same strokes as the letter reader wants them
 static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
@@ -46,7 +46,7 @@ static int cmpD(const void*, const void*);
 @implementation Pad
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)mouseDown:(NSEvent*)e {}
-- (void)clear { pts = [NSMutableData data]; raw = [NSMutableData data]; full = [NSMutableData data]; total = off = 0; down = NO; lastT = pt = -1; hasEnd = NO; if (!ink) ink = 40; self.needsDisplay = YES; }
+- (void)clear { pts = [NSMutableData data]; raw = [NSMutableData data]; full = [NSMutableData data]; drawn = [NSMutableData data]; total = off = 0; down = NO; lastT = pt = -1; hasEnd = NO; if (!ink) ink = 40; self.needsDisplay = YES; }
 - (void)mark:(const char*)s { if (log) { fprintf(log,"%.4f,P,%s,,,\n",CFAbsoluteTimeGetCurrent(),s); fflush(log); } }
 - (void)keyDown:(NSEvent*)e {
   unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
@@ -143,7 +143,10 @@ static void steady(Pt *p, long n, double ax, double ay, BOOL live) { // live: th
   double X = 0, Y = 0; for (long i=0;i<n;i++) { double P = MAX(12,p[i].f-v[i]); p[i].rx += v[i]*(p[i].rx-ax)/P; p[i].ry += v[i]*(p[i].ry-ay)/P;
     double a = i?1-pow(1-(.15+.5*MIN(1,p[i].f/100)),MAX(1,MIN(6,(p[i].t-p[i-1].t)*120))):1; X += a*(p[i].rx-X); Y += a*(p[i].ry-Y); p[i].x = X; p[i].y = Y; }
   free(v); }
+#include "Smooth.h"
 - (void)finish { if (!down) return; down = NO; long n = pts.length/sizeof(Pt), s = n-1; Pt *p = pts.mutableBytes; while (s>0 && !p[s].start) s--;
+  NSMutableData *k = inkStroke(p+s,n-s,anchor,ax,ay,NO); Pt *q = k.mutableBytes; NSRange c = [self trim:q from:0 to:n-s hc:HC tc:TC turn:TURN], u = [self trim:q from:0 to:n-s hc:0 tc:0 turn:0];
+  if (c.length) { if (c.location>u.location && wasWriting(q+u.location,c.location-u.location)) c = u; q[c.location].start = YES; [drawn appendBytes:q+c.location length:c.length*sizeof(Pt)]; }
   static int set; if (!set) { set = 1; const char *e = getenv("STEADY"); if (e) sscanf(e,"%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf",&FA,&FV,&FD,&FS,&FR,&FT,&FC,&FW); }
   if (anchor) steady(p+s,n-s,ax,ay,NO);
   NSRange r = [self trim:p from:s to:n hc:HC tc:TC turn:TURN], w = [self trim:p from:s to:n hc:0 tc:0 turn:0];
