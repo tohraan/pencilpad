@@ -5,7 +5,7 @@
 static double SK = 11, S0 = .02;        // noise of a reading: mm x push units, and never below this many mm
 static double SQ = 1e7, SV = 3, SN = 4; // how freely the pen may change its acceleration at 100 mm/s (mm^2/s^5), the power of speed it falls with below that (slow lines are held steadier), tail: smaller trusts odd readings less
 static double WQ = 200, W0 = 2, WT = .05; // finger tremor: how fast its weight changes (units^2/s), usual size at the start (units), seconds after which a change is forgotten
-enum { PASSES = 4 };
+enum { PASSES = 4, BLOCK = 120, EDGE = 40, ENDS = 240 }; // times over the readings; a long stroke is solved in blocks of this many, looking this far past each side; readings at each end that landing and lifting can touch
 typedef struct { double s[7], P[7][7], T, G, h[2], K[2][7], e[2], S[2]; } Kal; // as expected before this reading: state, its covariance. Then the step, what is left of the finger change, and how x and y corrected it
 static void smooth(Pt *p, long n, BOOL anchor, double ax, double ay) { static const int at[2] = {0,3}; double A[2] = {ax*MMX,ay*MMY};
   if (n<3) { for (long i=0;i<n;i++) { p[i].x = p[i].rx; p[i].y = p[i].ry; } return; }
@@ -29,9 +29,29 @@ static void smooth(Pt *p, long n, BOOL anchor, double ax, double ay) { static co
       for (int c=0;c<2;c++) { q += pow(Z[2*i+c]-x[c]-z->h[c]*x[2],2); X[2*i+c] = x[c]; } lam[i] = (SN+2)/(SN+q/R[i]); } }
   for (long i=0;i<n;i++) { p[i].x = X[2*i]/MMX; p[i].y = X[2*i+1]/MMY; } free(k); free(Z); }
 
-// One stroke as ink, from the readings as they came.
-static NSMutableData *inkStroke(const Pt *p, long n, BOOL anchor, double ax, double ay, BOOL live) {
-  NSMutableData *d = [NSMutableData dataWithBytes:p length:n*sizeof(Pt)]; Pt *q = d.mutableBytes; if (anchor) steady(q,n,ax,ay,live);
-  smooth(q,n,anchor,ax,ay); q[0].start = YES; return d; }
-static double BEND = 1.4; // a lead-in is nearly straight. If the piece trimmed off the start is longer than this times its own span, it was real writing
-static BOOL wasWriting(const Pt *p, long k) { double L = 0; for (long i=1;i<=k;i++) L += hypot((p[i].x-p[i-1].x)*MMX,(p[i].y-p[i-1].y)*MMY); return L>8.5 && L>BEND*hypot((p[k].x-p->x)*MMX,(p[k].y-p->y)*MMY); }
+// Which readings of a smoothed stroke are ink. Landing and lifting are weak, so the finger's change of weight can drag a false line there. So weak ends are cut off,
+// and so is a line towards the finger or a slide that turns into the real stroke. A quick small tap is kept whole.
+static double E0 = .5, E1 = .4, ENEAR = .15, TAP = 100; // share of the usual push where the start and the end count for sure; seconds from an end where a line towards the finger is suspect; push of a real tap
+static double BEND = 1.4; // a lead-in is nearly straight: longer than this times its own span, it was real writing
+static double way(Pt a, Pt b, double *x, double *y) { *x = (b.x-a.x)*MMX; *y = (b.y-a.y)*MMY; return hypot(*x,*y); }
+static NSRange inkRange(const Pt *p, long n, BOOL anchor, double ax, double ay) { if (n<2) return NSMakeRange(0,0); double *v = malloc(n*sizeof *v); for (long i=0;i<n;i++) v[i] = p[i].f; qsort(v,n,sizeof *v,cmpD); double peak = v[(long)(.7*n)]; free(v);
+  double a=9,b=-9,c=9,d=-9,m=0; for (long i=0;i<n;i++) { a = MIN(a,p[i].rx); b = MAX(b,p[i].rx); c = MIN(c,p[i].ry); d = MAX(d,p[i].ry); m = MAX(m,p[i].f); } if (p[n-1].t-p[0].t<.06 && m>=TAP && hypot((b-a)*MMX,(d-c)*MMY)<3) return NSMakeRange(0,n);
+  long i = 0, j = n-1, k = (p[n-1].t-p[0].t)/(n-1)>.02?1:4; while (i<j && p[i].f<E0*peak) i++; while (j>i && p[j].f<E1*peak) j--;
+  #define TOFINGER(f,t) (anchor && ({ double x = (p[t].rx-p[f].rx)*MMX, y = (p[t].ry-p[f].ry)*MMY, u = ax*MMX-p[f].rx*MMX, w = ay*MMY-p[f].ry*MMY, l = hypot(x,y); l>1 && x*u+y*w>.8*l*hypot(u,w); }))
+  while (j-i>k && p[n-1].t-p[j].t<ENEAR && p[j].f<.95*peak && TOFINGER(j-k,j)) j--; while (j-i>k && p[i].t-p[0].t<ENEAR && p[i].f<.95*peak && TOFINGER(i+k,i)) i++;
+  long e = i; while (e<j && p[e].f<.7*peak) e++; long g = e; double x,y,u,w,V; while (g<j && way(p[e],p[g],&x,&y)<6) g++; double U = way(p[i],p[e],&x,&y); V = way(p[e],p[g],&u,&w); if (U>3 && U<20 && V>3 && x*u+y*w<U*V*cos(M_PI/4)) i = e; // a light slide to the place, then a turn into the real stroke
+  for (long q=MIN(i+6,j);q>i;q--) if (far(p[q-1],p[q])) { i = q; break; } for (long q=MAX(j-5,i+1);q<=j;q++) if (far(p[q-1],p[q])) { j = q-1; break; } // a jump just after landing or just before lifting is not writing
+  double L = 0; for (long q=1;q<=i;q++) L += way(p[q-1],p[q],&x,&y); if (L>8.5 && L>BEND*way(p[0],p[i],&x,&y)) i = 0; // long and bent: that was writing
+  return j-i<k ? NSMakeRange(0,0) : NSMakeRange(i,j-i+1); }
+
+// A long stroke in blocks. Blocks that can no longer change are remembered, so a reading costs the same after ten seconds as after three.
+static void smoothAll(Pt *p, long n, BOOL anchor, double ax, double ay) { static NSMutableData *old; static double from; static long kept; if (n<=2*ENDS) { smooth(p,n,anchor,ax,ay); return; }
+  if (!old || from!=p[0].t || kept>n) { old = [NSMutableData data]; from = p[0].t; kept = 0; } const CGPoint *o = old.bytes; for (long i=0;i<kept;i++) { p[i].x = o[i].x; p[i].y = o[i].y; }
+  for (long a=kept,b;a<n;a=b) { b = n-a<2*BLOCK?n:a+BLOCK; long s = MAX(0,a-EDGE), e = MIN(n,b+EDGE); NSMutableData *d = [NSMutableData dataWithBytes:p+s length:(e-s)*sizeof(Pt)]; Pt *q = d.mutableBytes; smooth(q,e-s,anchor,ax,ay);
+    for (long i=a;i<b;i++) { p[i].x = q[i-s].x; p[i].y = q[i-s].y; if (e<=n-ENDS) { CGPoint c = {p[i].x,p[i].y}; [old appendBytes:&c length:sizeof c]; kept++; } } } }
+
+// One stroke as ink, from the readings as they came. The live and the finished stroke both go through this, so lifting the Pencil changes nothing.
+static NSData *inkStroke(const Pt *p, long n, BOOL anchor, double ax, double ay) { if (n<1) return [NSData data];
+  NSMutableData *d = [NSMutableData dataWithBytes:p length:n*sizeof(Pt)]; Pt *q = d.mutableBytes; if (anchor && n<=2*ENDS) steady(q,n,ax,ay,0); else if (anchor) { steady(q,ENDS,ax,ay,1); steady(q+n-ENDS,ENDS,ax,ay,2); }
+  smoothAll(q,n,anchor,ax,ay); if (q[n-1].t-q[0].t<.035) { double x = 0, y = 0, w = 0; for (long i=0;i<n;i++) { double f = q[i].f*q[i].f; x += f*q[i].x; y += f*q[i].y; w += f; } for (long i=0;i<n;i++) { q[i].x = x/w; q[i].y = y/w; } } // so short that it is a dot
+  NSRange r = inkRange(q,n,anchor,ax,ay); if (r.length) q[r.location].start = YES; return [d subdataWithRange:NSMakeRange(r.location*sizeof(Pt),r.length*sizeof(Pt))]; }
