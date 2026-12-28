@@ -41,6 +41,7 @@ static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
 @interface Pad () - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
+#include "NoFinger.h"
 #include "Learn.h"
 #include "Reader.h"
 @implementation Pad
@@ -86,6 +87,7 @@ static int cmpD(const void*, const void*);
   BOOL click = f>=30 && f==f1 && (fabs(f1-f2)>=8 || hypot((x-x1)*143,(y-y1)*85)>3); f2 = f1; f1 = f; x1 = x; y1 = y;
   if (click && !noFilter && t>=blank) { blank = t+.055; clicks++; }
   if (t<blank) { if (down) lastT = t; return; }
+  if (nfInk(self,x,y,f,t)) return;             // writing with no finger down (NoFinger.h), off by default
   if (hand) return;
   double mx = x*f, my = y*f, p = f;
   if (anchor) { if (!based) { b0 = f; bx = mx; by = my; based = YES; } p = f-b0; x = (mx-bx)/p; y = (my-by)/p; }
