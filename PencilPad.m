@@ -251,6 +251,8 @@ static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now
 static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
 void filmLog(const char *s) { [pad mark:s]; }
 
+static void *(*mtMake)(void); static int (*mtStart)(void*,int), (*mtStop)(void*); static void (*mtTouch)(void*,void*); static int (*mtForce)(void*,void*);
+static BOOL padStart(void) { if (!mtMake || getenv("PLAY")) return YES; if (trackpad && mtStop) mtStop(trackpad); void *d = mtMake(); if (!d) return NO; trackpad = d; mtTouch(d,onTouch); mtForce(d,onForce); return mtStart(d,0)==0; } // again after sleep: the old connection is stopped and left alone, in case a last reading is still under way
 #include "Type.h"
 #include "AppTest.h"
 static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
@@ -330,6 +332,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
     static dispatch_source_t q[3]; int sg[] = {SIGINT,SIGTERM,SIGHUP}; for (int i=0;i<3;i++) { signal(sg[i],SIG_IGN); q[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sg[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(q[i],^{ [NSApp terminate:nil]; }); dispatch_resume(q[i]); }
     buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }
+    mtMake = mk; mtStart = go; mtStop = dlsym(h,"MTDeviceStop"); mtTouch = rt; mtForce = rf;
     [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ typeTick(); }]; if (argc>1 && !strcmp(argv[1],"--on")) setWriting(YES); [NSApp run]; return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
   NSString *path = [dir stringByAppendingFormat:argc>1 && !strcmp(argv[1],"--alone")?@"/alone-%.0f.csv":@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; wordsOnly = argc>1 && !strcmp(argv[1],"--words"); BOOL learn = wordsOnly || argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
