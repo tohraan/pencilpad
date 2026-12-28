@@ -233,6 +233,34 @@ static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSM
 void filmLog(const char *s) { [pad mark:s]; }
 
 #include "Type.h"
+// Scoring only (eval/run.sh): plays a log through the live ink path, 60 looks a second on the log's own clock, and writes what a person would have seen, in mm from the
+// bottom left. Never touches the trackpad, the screen or the settings. Rows: K marker, G target shape, N reading the engine accepted, V live tip (then pointer),
+// S finished stroke, D its ink, A its ink as last shown live, P its points (smoothed, raw, push). Timings go to stdout, so the rows are the same on every run.
+static double usSince(uint64_t a) { return (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-a)/1000.; }
+static void pct(const char *name, NSMutableData *d) { long n = d.length/sizeof(double); if (!n) return; double *v = d.mutableBytes; qsort(v,n,sizeof *v,cmpD); printf("time,%s,%ld,%.3f,%.3f,%.3f\n",name,n,v[n/2],v[(long)(.99*n)],v[n-1]); }
+static int evalLog(const char *path, const char *to) { if (strstr(path,"locked")) { fputs("this session is the locked exam\n",stderr); return 1; }
+  FILE *f = fopen(path,"r"), *o = f?fopen(to,"wx"):NULL; if (!o) { fputs("cannot read the log, or the output file exists\n",stderr); return 1; }
+  dry = YES; front = @"eval"; tool = PEN; inks = [NSMutableDictionary dictionary]; undos = [NSMutableDictionary dictionary]; const NSRect mm = NSMakeRect(0,0,MMX,MMY); // a box of 143 x 85 makes screen points millimetres
+  NSMutableDictionary *shown = [NSMutableDictionary dictionary]; NSMutableData *tr = [NSMutableData data], *tf = [NSMutableData data], *te = [NSMutableData data]; __block long id = 0; double next = 0, t = 0,a,b,c,d; char l[256], w[64]; BOOL guides = NO;
+  void (^look)(double) = ^(double t) { // what typeTick, inkAt and LiveView do at every screen refresh
+    pad->clk = t; uint64_t z = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (pad->down && t-pad->lastT>/*gap*/MAX(0.07,3.2*pad->dt)/*gap*/) [pad finish];
+    if ((cand || held) && t-frameT>1) { [pad touchN:0 x:0 y:0 size:0 t:t]; letGo(); lastN = 0; }
+    NSData *P = pad->down?nil:[pad->pts copy]; long had = marks().count; inkAt(t); if (P.length) { double u = usSince(z); [te appendBytes:&u length:sizeof u]; }
+    const Pt *p = P.bytes; long n = P.length/sizeof(Pt), s = 0; for (long k=had;k<(long)marks().count;k++) { long e = s+1; while (e<n && !p[e].start) e++; if (s>=n) { s = 0; e = n; } id++; // one mark for each finished stroke, oldest first
+      NSData *D = ((Mark*)marks()[k])->d, *A = shown[@(p[s].t)]; if (!A) { double m = 0; for (NSNumber *q in shown) if (q.doubleValue<=p[s].t && q.doubleValue>m) { m = q.doubleValue; A = shown[q]; } } // trimming moves the start, so take the live stroke it came from
+      fprintf(o,"S,%ld,%.4f,%.4f\n",id,p[s].t,p[e-1].t); const Dot *q = D.bytes; for (long i=0;i<D.length/sizeof(Dot);i++) fprintf(o,"D,%ld,%.4f,%.4f,%.3f\n",id,q[i].x,q[i].y,q[i].w); q = A.bytes; for (long i=0;i<A.length/sizeof(Dot);i++) fprintf(o,"A,%ld,%.4f,%.4f\n",id,q[i].x,q[i].y);
+      for (long i=s;i<e;i++) fprintf(o,"P,%ld,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f\n",id,p[i].t,p[i].x*MMX,p[i].y*MMY,p[i].rx*MMX,p[i].ry*MMY,p[i].f); s = e; }
+    if (P.length) { [marks() removeAllObjects]; [undos removeAllObjects]; } if (!pad->down) [shown removeAllObjects]; if (!held && !pad->pts.length) wasHeld = NO;
+    if (pad->down && held) { double t0 = ((const Pt*)lastStroke(pad->pts).bytes)->t; z = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+      /*live*/ NSMutableData *u = [lastStroke(pad->pts) mutableCopy]; if (pad->anchor && u.length<4000*sizeof(Pt)) steady(u.mutableBytes,u.length/sizeof(Pt),pad->ax,pad->ay,YES); NSData *d = clean(u,.4); /*live*/ // eval/run.py puts the lines LiveView draw has here, so the two cannot drift apart
+      double us = usSince(z); [tf appendBytes:&us length:sizeof us]; if (d.length) { const Dot *q = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; shown[@(t0)] = d; fprintf(o,"V,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",t,t0,q->x,q->y,pad->px*MMX,pad->py*MMY); } } };
+  while (fgets(l,sizeof l,f)) { BOOL T = NO, F = NO; if (sscanf(l,"%lf,P,%63[^,\n]",&a,w)==2) { if (strncmp(w,"click",5)) fprintf(o,"K,%.4f,%s\n",a,w); if (!guides && !strncmp(w,"trace_",6)) { guides = YES;
+        for (int i=FIRST;i<nTasks;i++) { NSData *g = guide(i); const Pt *p = g.bytes; for (long k=0;k<g.length/sizeof(Pt);k++) fprintf(o,"G,%d,%d,%.4f,%.4f\n",i,p[k].start,p[k].x*MMX,p[k].y*MMY); } } continue; }
+    T = sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5; if (!T) F = sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4; if (!T && !F) continue;
+    if (!next || t-next>60) next = t; while (next<t) { look(next); next += 1/60.; }
+    uint64_t z = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (T) { fingerAt(a,b,c,t); [pad touchN:a x:b y:c size:d t:t]; box = mm; } else { long had = pad->raw.length; pressAt(c,t); box = mm; [pad forceX:a y:b f:c t:t]; double u = usSince(z); [tr appendBytes:&u length:sizeof u];
+      if (pad->raw.length>had) { const Pt *r = (const Pt*)((const char*)pad->raw.bytes+pad->raw.length)-1; fprintf(o,"N,%.4f,%.4f,%.4f,%.1f\n",t,r->x*MMX,r->y*MMY,r->f); } } }
+  [pad finish]; look(next); fclose(f); if (fclose(o)) return 1; pct("reading",tr); pct("live",tf); pct("finish",te); return 0; }
 static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
 
 int main(int argc, char **argv) { @autoreleasepool {
@@ -292,6 +320,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>2 && !strcmp(argv[1],"--strokes")) return strokes(pad,argv[2]);
   if (argc>2 && !strcmp(argv[1],"--read")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } reading = YES; return strokes(pad,argv[2]); }
   if (argc>2 && !strcmp(argv[1],"--typetest")) { if (!readerLoad([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent])) { puts("no model"); return 1; } loadHand([[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent]); return typeTest(pad,argv[2],argc>3?argv[3]:NULL); }
+  if (argc>3 && !strcmp(argv[1],"--eval")) return evalLog(argv[2],argv[3]); // recording.csv out.csv (a new file)
   if (argc>2 && !strcmp(argv[1],"--inktest")) return inkTest(argv[2],argc>3?argv[3]:NULL);
   if (argc>2 && !strcmp(argv[1],"--learntest")) { wordsOnly = !!getenv("WORDS"); int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?NL+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }

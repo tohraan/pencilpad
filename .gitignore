@@ -17,3 +17,6 @@ my-words.txt
 CLAUDE.md
 .claude/
 build/
+# scores: made from private recordings
+eval/results/
+eval/private/
