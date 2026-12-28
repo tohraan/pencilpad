@@ -54,3 +54,17 @@ Replay check: `./PencilPad --inktest practice/session-N.csv [sheet.png]`. Plays 
 | 7 | same correction on the live stroke | 173 strokes, none without ink, slowest step 0.2 ms | keep |
 
 Rounds 1-3 were judged by eye on session 1. `--learntest` writes a made-up session, so it now refuses a file that exists.
+
+# Writing with no finger down (NoFinger.h, off by default: `NOFINGER=1 ./PencilPad`)
+**Simulated**: one writer's finger-held strokes put through the trackpad's fading rule, with leftovers like those estimated from 30 real Pencil-only pushes. Tuned on session 1 (138 strokes), scored on session 2 (152 strokes, three noise seeds). A stroke is good if it is drawn, loses 5 mm or less at each end, has no hole over 70 ms, and 9 of 10 of its points are within 3 mm.
+
+| Round | Change | Good strokes, usual push | At 40% push | Decision |
+|---|---|---|---|---|
+| 0 | earlier study: 33% keep their ends, leftover ignored | - | - | wrong yardstick: 4 readings of false lift-off line counted as writing. On what the app keeps, 86% do |
+| 1 | add back the fade, leftover taken as 0 | 66%, 11% drawn wrong | 44%, 29% drawn wrong | baseline |
+| 2 | solve three leftover numbers for the smoothest path | below round 1 on session 1 | - | reject: squeezing the path together looks smooth |
+| 3 | one number along the last place, squeezing made neutral, ends carried on 40 ms, wide error bars not drawn | 73% (67 to 79), 2% drawn wrong | 36%, 5% drawn wrong | keep |
+| 4 | round 3, and the hand pushes 60 units/s harder as it writes | 78% | 44% | a habit to try |
+
+Strokes under 0.3 s 95%, over 1 s 43%. At a quarter of the usual push 10%. **Real**: 15 old recordings with 1,693 finger landings gave no ink within 0.4 s after or 0.12 s before a touch.
+`python3 train/alone.py logs/alone-NNN.csv` judges the recording that decides this.
