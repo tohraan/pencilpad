@@ -58,7 +58,7 @@ static int strokes(Pad *pad, const char *path) { if (strstr(path,"locked") && !g
   FILE *f = fopen(path,"r"); if (!f) return 1; char l[256], w[32] = ""; double t,a,b,c,d; int i = -1; NSMutableDictionary *out = [NSMutableDictionary dictionary];
   while (row(l,sizeof l,f)) { int k; char q[32]; if (sscanf(l,"%lf,P,learn_%d_%31[a-z]",&t,&k,q)==3) { i = k; strcpy(w,q); [pad clear]; } else if (strstr(l,"learn_redo")||strstr(l,"learn_stray")) [pad clear];
     else if (strstr(l,"learn_ok") && i>=0) { [pad finish]; NSMutableString *o = [NSMutableString string]; const Pt *p = pad->pts.bytes; int st = 0; for (long z=0;z<(long)(pad->pts.length/sizeof(Pt));z++) { st += p[z].start; [o appendFormat:@"%d,%s,%d,%.4f,%.6f,%.6f,%.2f\n",i,w,st,p[z].t,p[z].x*MMX,p[z].y*MMY,p[z].f]; } if (reading) { [o setString:@""]; readItem(pad,o,i,w); } out[@(i)] = o; i = -1; }
-    else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
+    else if (touchLine(l,&t,&a,&b,&c,&d)) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
   fclose(f); for (NSNumber *k in [out.allKeys sortedArrayUsingSelector:@selector(compare:)]) fputs([out[k] UTF8String],stdout); return 0; }
 
 // Session 1's raw readings are gone; only its untrimmed strokes are left. Undo their smoothing, then finish them again with today's

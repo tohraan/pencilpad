@@ -43,7 +43,8 @@ static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
 static volatile double arrived; // when the newest reading came in, on the trackpad's own thread. It may still be waiting for a busy main thread
-@interface Pad () - (BOOL)quiet:(double)t; - (void)settle:(double)t; - (void)forget; - (void)touched:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)reading:(double)x y:(double)y f:(double)f t:(double)t; - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
+static BOOL touchLine(const char *l, double *t, double *n, double *x, double *y, double *s);
+@interface Pad () - (void)felt:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (BOOL)quiet:(double)t; - (void)settle:(double)t; - (void)forget; - (void)touched:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)reading:(double)x y:(double)y f:(double)f t:(double)t; - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
 #include "Learn.h"
 #include "Reader.h"
 @implementation Pad
@@ -73,9 +74,8 @@ static volatile double arrived; // when the newest reading came in, on the track
 // Finger gone: its readings are kept, and used if it comes back. Something else touching: its push is mixed in, so those readings are dropped.
 #define DROPOUT .15
 #define BRUSH .08
-- (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
-  if (log) fprintf(log,"%.4f,T,%d,%.4f,%.4f,%.3f\n",t,n,x,y,s);
-  [self settle:t]; if (anchor && touches==1 && !(n==1 && CORNER(x,y))) { if (!waiting) { waiting = YES; waitT = t; low = 0; late = [NSMutableData data]; } if (n) late = nil; waitN = n; waitX = x; waitY = y; waitS = s; return; }
+- (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t { if (log) fprintf(log,"%.4f,T,%d,%.4f,%.4f,%.3f\n",t,n,x,y,s); [self felt:n x:x y:y size:s t:t]; }
+- (void)felt:(int)n x:(double)x y:(double)y size:(double)s t:(double)t { [self settle:t]; if (anchor && touches==1 && !(n==1 && CORNER(x,y))) { if (!waiting) { waiting = YES; waitT = t; low = 0; late = [NSMutableData data]; } if (n) late = nil; waitN = n; waitX = x; waitY = y; waitS = s; return; }
   if (waiting) { NSData *q = late; const Pt *p = q.bytes; long k = q.length/sizeof(Pt); waiting = NO; late = nil; if (down && !k) lastT = MIN(t,lastT+t-waitT); for (long i=0;i<k;i++) [self reading:p[i].x y:p[i].y f:p[i].f t:p[i].t]; }
   [self touched:n x:x y:y size:s t:t]; }
 - (BOOL)quiet:(double)t { return down && !waiting && t-lastT>GAP && (arrived<=heard || t-arrived>1); } // nothing came for a while. With readings still in the queue, their own times decide
@@ -246,8 +246,14 @@ static void fingerAt(int n, double x, double y, double t); static void pressAt(d
 static int contacts(const Touch *t, int n, double *x, double *y, double *s) { static double lx, ly; static BOOL had; int k = 0, keep = -1; double near = .08; for (int i=0;i<n && had;i++) { double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<near) { near = d; keep = i; } } int at = -1, first = -1; BOOL known = NO; double best = 1e9; for (int i=0;i<n;i++) known |= t[i].state>=1 && t[i].state<=7;
   for (int i=0;i<n;i++) { if (known && i!=keep && (t[i].state<3 || t[i].state>5)) continue; k++; if (first<0) first = i; double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<best) { best = d; at = i; } }
   had = at>=0; if (!k) { *x = *y = *s = 0; return 0; } if (at<0) { at = first; k = 1; } else { lx = t[at].x; ly = t[at].y; } *x = t[at].x; *y = t[at].y; *s = t[at].size; return k; }
-static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s, now = CFAbsoluteTimeGetCurrent(); n = contacts(t,n,&x,&y,&s);
-  dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
+// A recording keeps what the trackpad said, before any choice of ours:  time,T,how many,x,y,size,state  and then  x,y,size,state  for each further contact, up to 8. Old recordings stop after the size, and old
+// readers stop there too: for them it is the same line as ever. touchLine() reads both, and makes the live choice again where all contacts are known.
+static void logTouch(FILE *f, double now, const Touch *t, int n) { fprintf(f,"%.4f,T,%d",now,n); if (!n) fputs(",0.0000,0.0000,0.000",f); for (int i=0;i<n && i<8;i++) fprintf(f,",%.4f,%.4f,%.3f,%d",t[i].x,t[i].y,t[i].size,t[i].state); fputc('\n',f); }
+static BOOL touchLine(const char *l, double *t, double *n, double *x, double *y, double *s) { int u = 0, m = 0; Touch q[8] = {0}; if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf%n",t,n,x,y,s,&u)!=5) return NO; const char *p = l+u; if (*n<1) { contacts(q,0,x,y,s); return YES; }
+  q[0].x = *x; q[0].y = *y; q[0].size = *s; if (sscanf(p,",%d%n",&q[0].state,&u)==1) for (m=1,p+=u;m<8 && sscanf(p,",%f,%f,%f,%d%n",&q[m].x,&q[m].y,&q[m].size,&q[m].state,&u)==4;m++) p += u;
+  if (m && m==MIN(8,(int)*n)) { *n = contacts(q,m,x,y,s); *x = round(*x*1e4)/1e4; *y = round(*y*1e4)/1e4; *s = round(*s*1e3)/1e3; } return YES; } // as printed, not as a float
+static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s, now = CFAbsoluteTimeGetCurrent(); NSData *all = pad->log ? [NSData dataWithBytes:t length:MIN(n,8)*sizeof(Touch)] : nil; int many = n; n = contacts(t,n,&x,&y,&s);
+  dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } if (pad->log && all) logTouch(pad->log,now,all.bytes,many); [pad felt:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = arrived = CFAbsoluteTimeGetCurrent();
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; pressAt(k.force,now); } [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
 
@@ -310,7 +316,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d; int i = -1; NSImage *sheet = [[NSImage alloc] initWithSize:NSMakeSize(1800,4*298)]; NSMutableDictionary *got = [NSMutableDictionary dictionary];
     while (row(l,sizeof l,f)) { int k; if (sscanf(l,"%lf,P,trace_%d",&t,&k)==2) { i = k; pad->tr = i; [pad clear]; } else if (strstr(l,"trace_redo")) [pad clear]; else if (strstr(l,"trace_ok") && i>=0) { [pad finish]; score(i,pad->pts); got[@(i)] = [pad->pts copy]; i = -1; }
       else if (strstr(l,"trace_skip") && i>=0) { printf("%-14s skipped\n",tasks[i].name); i = -1; }
-      else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
+      else if (touchLine(l,&t,&a,&b,&c,&d)) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
     [sheet lockFocus]; [NSColor.whiteColor setFill]; NSRectFill(NSMakeRect(0,0,1800,1192)); int cell = 0;
     for (int k=0;k<nTasks;k++) if (!isPress(k)||!k) { NSAffineTransform *m = [NSAffineTransform transform]; [m translateXBy:(cell%4)*450+10 yBy:1192-(cell/4+1)*298*1.3+20]; [NSGraphicsContext saveGraphicsState]; [m concat]; CGFloat w = 430, h = 256;
       [[NSColor colorWithWhite:.8 alpha:1] setStroke]; [NSBezierPath strokeRect:NSMakeRect(0,0,w,h)]; [@(k?tasks[k].name:"presses: blue ring = real spot, black = reading") drawAtPoint:NSMakePoint(4,h+4) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:18]}];
@@ -323,7 +329,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (getenv("PAGE")) openPage(); FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d, t0 = atof(argv[4]), t1 = atof(argv[5]);
     pad->noFilter = getenv("NOFILTER")!=NULL; if (getenv("INK")) pad->ink = atof(getenv("INK"));
     while (row(l,sizeof l,f)) { if ((t=atof(l))<t0||t>t1) continue;
-      if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; [pad pageAt:t]; }
+      if (touchLine(l,&t,&a,&b,&c,&d)) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; [pad pageAt:t]; }
     [pad finish]; if (pad->page) { [pad commit]; printf("words %lu\n",pad->words.count); } const Pt *q = pad->pts.bytes; int jumps = 0, strokes = 0; for (long i=0;i<(long)(pad->pts.length/sizeof(Pt));i++) { if (q[i].start) strokes++;
       else if (q[i].t-q[i-1].t<.02 && hypot((q[i].rx-q[i-1].rx)*143,(q[i].ry-q[i-1].ry)*85)>6) jumps++; }
     printf("strokes %d, clicks filtered %d, jumps over 6 mm left in ink %d\n",strokes,pad->clicks,jumps); NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r];
