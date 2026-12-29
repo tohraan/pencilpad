@@ -86,8 +86,8 @@ One writer, one Mac. The reader was scored only on writing it had never been tra
 | Single letters, first guess | 143 of 151 (95%) |
 | Single letters, right one in the top three | 99% |
 | Whole words, first guess | about 14 of 20 |
-| Start of a traced stroke, distance from the target | 5.5 mm on average, 3.1 mm median |
-| End of a traced stroke, distance from the target | 2.2 mm median |
+| Start of a traced stroke, distance from the target (0.1.0) | 5.5 mm on average, 3.1 mm median |
+| End of a traced stroke, distance from the target (0.1.0) | 2.2 mm median |
 
 The goal is 99% for letters and words. It is not there yet. Some settings were chosen using the same writing, so expect somewhat lower scores on new writing. Every experiment, including the ones that failed, is in [EXPERIMENTS.md](EXPERIMENTS.md).
 
@@ -95,7 +95,7 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 
 ## Limits
 
-- **A finger must rest in a corner.** Without it the trackpad soon stops reporting the Pencil. Removing this need is the biggest open problem.
+- **A finger must rest in a corner.** Without it the trackpad soon stops reporting the Pencil. There is an early experiment without a finger, for short, firm strokes: `NOFINGER=1 ./PencilPad`. It is not dependable and not in the app yet; see [docs/no-finger-mode.md](docs/no-finger-mode.md).
 - **The first touch is blind.** The trackpad cannot sense the Pencil before it presses.
 - **While PencilPad is on, only quick clicks work in the two bottom corners.** A press held longer than about 0.12 s counts as a finger resting to write. Click anywhere else as usual.
 - **Your writing hand must stay off the trackpad.** Its push would be mixed into the Pencil's.
@@ -110,6 +110,10 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 |---|---|
 | `PencilPad.m` | Reading the trackpad, separating finger from Pencil, cleaning strokes, command line tools |
 | `Ink.h` | Ink layer, tools, toolbar, sending strokes to apps |
+| `Smooth.h` | Smoothing of the ink, the same for the stroke being drawn and the finished one |
+| `NoFinger.h`, `Alone2.h` | Experiment: writing with no finger down, and the recording that tests it |
+| `AppTest.h` | Checks of the app that need no trackpad |
+| `eval/` | Scores ink on simulated strokes and on your own recordings (`eval/run.sh`) |
 | `Type.h` | The app, shortcuts, typing |
 | `Reader.h` | Handwriting reader that runs in the app, offline |
 | `Learn.h`, `Trace.h` | Practice sessions and the traced accuracy test |
