@@ -46,7 +46,7 @@ static void writeAt(Pad *p, double t) { if (p->down) { usedT = t; return; } int 
 // While the resting finger is down, the trackpad must not move the pointer, click or scroll. Our own pen strokes carry a tag and pass.
 static CGEventRef onEvent(CGEventTapProxy x, CGEventType k, CGEventRef e, void *u) { if (k==kCGEventTapDisabledByTimeout || k==kCGEventTapDisabledByUserInput) { if (writing) CGEventTapEnable(tap,true); pressed = CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,kCGMouseButtonLeft); owed = NO; return e; } // an up may have been missed meanwhile
   if (!writing || CGEventGetIntegerValueField(e,kCGEventSourceUserData)==MINE) return e;
-  if (k==kCGEventLeftMouseUp ? early || owed : k==kCGEventLeftMouseDragged && early) { clickLater(YES); if (k==kCGEventLeftMouseUp) pressed = owed = NO; else cand = NO; CGEventRef c = CGEventCreateCopy(e); post(c); CFRelease(c); return NULL; } // after the button went down, in that order
+  if (k==kCGEventLeftMouseUp ? early || owed : k==kCGEventLeftMouseDragged && (early || owed)) { clickLater(YES); if (k==kCGEventLeftMouseUp) pressed = owed = NO; else cand = NO; CGEventRef c = CGEventCreateCopy(e); post(c); CFRelease(c); return NULL; } // after the button went down, in that order
 
   if (cand && !held && k==kCGEventLeftMouseDown) { clickLater(NO); early = CGEventCreateCopy(e); earlyT = pad->clk; return NULL; }
   if (k==kCGEventLeftMouseDown) owed = NO;
