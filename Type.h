@@ -45,9 +45,11 @@ static void writeAt(Pad *p, double t) { if (p->down) { usedT = t; return; } int 
 
 // While the resting finger is down, the trackpad must not move the pointer, click or scroll. Our own pen strokes carry a tag and pass.
 static CGEventRef onEvent(CGEventTapProxy x, CGEventType k, CGEventRef e, void *u) { if (k==kCGEventTapDisabledByTimeout || k==kCGEventTapDisabledByUserInput) { if (writing) CGEventTapEnable(tap,true); return e; }
-  if (!writing || CGEventGetIntegerValueField(e,kCGEventSourceUserData)==MINE) return e; if (held && k==kCGEventLeftMouseUp && pressed) { pressed = NO; return e; } // a click that began before the finger settled must still end
+  if (!writing || CGEventGetIntegerValueField(e,kCGEventSourceUserData)==MINE) return e;
+  if (k==kCGEventLeftMouseUp ? early || owed : k==kCGEventLeftMouseDragged && early) { clickLater(YES); if (k==kCGEventLeftMouseUp) pressed = owed = NO; else cand = NO; CGEventRef c = CGEventCreateCopy(e); post(c); CFRelease(c); return NULL; } // after the button went down, in that order
+  if (held && k==kCGEventLeftMouseUp && pressed) { pressed = NO; return e; } // a click that began before the finger settled must still end
   if (cand && !held && k==kCGEventLeftMouseDown) { clickLater(NO); early = CGEventCreateCopy(e); return NULL; }
-  if (early && (k==kCGEventLeftMouseUp || k==kCGEventLeftMouseDragged)) { clickLater(YES); if (k==kCGEventLeftMouseUp) pressed = NO; else cand = NO; CGEventRef c = CGEventCreateCopy(e); post(c); CFRelease(c); return NULL; } // after the button went down, in that order
+  if (k==kCGEventLeftMouseDown) owed = NO;
   if (!held) { if (k==kCGEventLeftMouseDown) pressed = YES; else if (k==kCGEventLeftMouseUp) pressed = NO; return e; } if (k==kCGEventMouseMoved || k==kCGEventLeftMouseDragged) if (!going) CGWarpMouseCursorPosition(hold); return NULL; }
 // Runs only while the resting finger is down, so ordinary typing never passes through PencilPad.
 static CGEventRef onKey(CGEventTapProxy x, CGEventType k, CGEventRef e, void *u) { if (k==kCGEventTapDisabledByTimeout || k==kCGEventTapDisabledByUserInput) { if (held) CGEventTapEnable(keyTap,true); return e; }
@@ -63,7 +65,8 @@ static BOOL openTaps(void) { // each one on its own: the second may be refused w
 static void closeTaps(void) { CFMachPortRef *p[2] = {&tap,&keyTap}; for (int i=0;i<2;i++) if (*p[i]) { CFMachPortInvalidate(*p[i]); CFRelease(*p[i]); *p[i] = NULL; } }
 static BOOL padStart(void); static BOOL lost; // the trackpad did not answer after waking
 static void setWriting(BOOL on) { if (on==writing) return; if (on && lost && (lost = !padStart())) { say(@"The trackpad does not answer. Switch PencilPad on again in a moment, or quit it and open it again"); [strip orderFrontRegardless]; return; } if (on && !allowed(YES)) { say(@"Allow PencilPad in System Settings > Privacy & Security > Accessibility, then try again"); [strip orderFrontRegardless]; return; }
-  if (writing) lastInk(); letGo(); writing = on; [pad finish]; [pad clear]; [pad forget]; seen = 0; guess = nil; typed = @""; whitePage = wasHeld = pressed = boxSet = NO; lastN = 0;
+  // A click held back at this moment is dropped: once the tap is off, its up could overtake it
+  if (writing) lastInk(); clickLater(NO); owed = NO; letGo(); writing = on; [pad finish]; [pad clear]; [pad forget]; seen = 0; guess = nil; typed = @""; whitePage = wasHeld = pressed = boxSet = NO; lastN = 0;
   if (on && !dry) { if (!openTaps()) say(@"macOS does not let PencilPad hold the pointer yet. If this stays, quit it and open it again"); else { static BOOL told; if (!told) say(@"Point to where you want to write, then rest a finger in a bottom corner"); told = YES; }
     if (tap) CGEventTapEnable(tap,true); NSRect v = NSScreen.mainScreen.visibleFrame; [strip setFrameOrigin:NSMakePoint(NSMidX(v)-strip.frame.size.width/2,v.origin.y+64)]; [glass orderFrontRegardless]; [bar orderFrontRegardless]; }
   if (!on) { if (tap) CGEventTapEnable(tap,false); clickOn(); [glass orderOut:nil]; [bar orderOut:nil]; inkDrop(); }

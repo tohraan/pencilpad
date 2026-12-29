@@ -90,9 +90,9 @@ static void useScreen(NSScreen *s) { if (!s) return; desk = s.frame; deskID = id
   CGFloat w = barWidth(), low = s.visibleFrame.origin.y+10; barTop = low+44; [bar setFrame:NSMakeRect(NSMidX(desk)-w/2,low,w,44) display:YES]; }
 static CGPoint pointer(void) { CGEventRef e = CGEventCreate(NULL); CGPoint p = CGEventGetLocation(e); CFRelease(e); return p; }
 // A click in a corner is held back until it is clear what the finger is doing: a quick one is passed on, one that comes from settling down to write is not.
-static CGEventRef early; static NSMutableArray *posted; // tests look at `posted`
+static CGEventRef early; static BOOL owed; static NSMutableArray *posted; // owed: we sent the button-down ourselves, so its real up must follow through the same door or it may arrive first. Tests look at `posted`
 static void post(CGEventRef e) { CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); if (dry) [posted addObject:@(CGEventGetType(e))]; else CGEventPost(kCGHIDEventTap,e); }
-static void clickLater(BOOL real) { if (!early) return; if (real) { post(early); pressed = YES; } CFRelease(early); early = NULL; }
+static void clickLater(BOOL real) { if (!early) return; if (real) { post(early); pressed = owed = YES; } CFRelease(early); early = NULL; }
 static void letGo(void);
 static void screensChanged(void) { letGo(); NSScreen *s = nil; for (NSScreen *q in NSScreen.screens) if (idOf(q)==deskID) s = q; useScreen(s ?: NSScreen.screens.firstObject); placeBox(); } // a display was added, removed or resized
 static void letGo(void) { clickLater(YES); if (held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; }
