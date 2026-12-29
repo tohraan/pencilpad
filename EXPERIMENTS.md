@@ -68,3 +68,14 @@ Rounds 1-3 were judged by eye on session 1. `--learntest` writes a made-up sessi
 
 Strokes under 0.3 s 95%, over 1 s 43%. At a quarter of the usual push 10%. **Real**: 15 old recordings with 1,693 finger landings gave no ink within 0.4 s after or 0.12 s before a touch.
 `python3 train/alone.py logs/alone-NNN.csv` judges the recording that decides this.
+
+**Correction, 2026-12-29.** The first real recording and the old ones show something the simulation above left out: without a touch the readings stop for 68 ms, sometimes 133, about once per half second of pushing, and a push after a rest is noticed up to 68 ms late or more. With a touch: none in 27,000 readings. With this added, round 3 falls from 73% to 48%.
+
+| Round | Change | Good strokes, usual push | At 40% push | Decision |
+|---|---|---|---|---|
+| 5 | wait 0.15 s for a push that vanished while firm, bridge the hole, let the fading run on through it, allow for a late start | 57% (51 to 64), 3% drawn wrong | 23%, 4% drawn wrong | keep |
+| 6 | a tap is one dot: a hardly moving push under 0.16 s | made-up taps drawn 57 to 87%, middle error 1.5 to 2.6 mm | - | keep |
+
+**Real recording** (one writer, 5 letters, no finger, compared with the same five with a finger): c 3.3, l 0.8, o 1.0, s 1.0, z 0.7 mm after moving and resizing, so 4 of 5 within 3 mm. 6 of 10 taps drawn, none before. The dot rule was made after looking at these taps, so they do not judge it.
+**Leftover:** the rule "a tenth remains" is within 10 units in 8 of 15 measurable old pauses; the new recording has only 2 measurable ones.
+Mouse safety again, real: 1,703 finger landings in 16 recordings, no ink within 0.35 s after or 0.15 s before a touch.

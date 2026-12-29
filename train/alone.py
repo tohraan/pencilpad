@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Judges a no-finger recording (./PencilPad --alone writes logs/alone-*.csv), using the app's own NoFinger.h.
-  python3 train/alone.py logs/alone-NNN.csv      pass / unclear / fail for each question
+  python3 train/alone.py logs/alone-NNN.csv      pass / unclear / fail for each question. Knows both kinds, --alone and --alone2
   python3 train/alone.py --selftest              made-up recordings: one that must pass, one that must fail, one with a step missing, one with late lines and a hand on the pad
 What cannot be judged is named and left out; it never counts as passed.
 The recording is only read. Exit code: 0 all passed, 1 something failed, 2 nothing in it can be judged, 3 nothing failed but something is unclear or missing."""
@@ -112,6 +112,7 @@ def judge(name, ok, bad, text):
 
 def analyse(path, L):
     F, T, P = load(path); at = {}; print(os.path.basename(path))
+    if any(n == 'b_1' for _, n in P): return second(F, T, P, L)
     for i, (t, n) in enumerate(P):
         if n in STEPS or n == 'done': at[n] = t      # if a step was started again, the last time counts
     need = ('a_hold', 'a_pump', 'a_dabs', 'a_quick', 'a_letters', 'f_letters'); lost = [s for s in STEPS if s not in at]
@@ -180,6 +181,35 @@ def analyse(path, L):
         out.append(judge('letters', n >= 4, n <= 2, '%d of 5 within 3 mm of the finger-held ones (wanted 4, fails at 2): ' % n+', '.join('%s %.1f' % (c, x) for c, x in zip('closz', d))))
     v = 'FAIL' if 'FAIL' in out else 'UNCLEAR' if 'UNCLEAR' in out else 'PASS'; print('VERDICT  '+v); return {'PASS': 0, 'FAIL': 1, 'UNCLEAR': 3}[v]
 
+def second(F, T, P, L):
+    """--alone2: answers to a beep after a rest, dots, and two words without and with a finger. The limits were set before any such recording existed"""
+    S2 = 'ready b_1 b_2 b_3 d_dots w_city w_hello f_down f_city f_hello done'.split(); at = {n: t for t, n in P if n in S2}; out = []; lost = [n for n in S2 if n not in at]
+    print('missing steps: '+', '.join(lost) if lost else 'all steps present'); said = [n for _, n in P if n.startswith('nothing_') or n == 'cut_short']
+    if said: print('noted while recording: '+', '.join(said))
+    order = sorted(at.values()); part = lambda A, s: A[(A[:, 0] >= at[s]) & (A[:, 0] < min([t for t in order if t > at[s]], default=1e18))] if s in at else A[:0]
+    V = F[F[:, 3] > 10]; beeps = [t for t, n in P if n == 'beep']; slow = 0
+    for b in beeps:
+        i = np.searchsorted(V[:, 0], b); rest = b-V[i-1, 0] if i else b-P[0][0]; end = min([t for t in order if t > b], default=1e18); seen = i < len(V) and V[i, 0] < end; ok = seen and V[i, 0]-b <= 1; slow += not ok
+        print('         beep after %.1f s of rest: %s' % (rest, 'line seen after %.2f s, first reading %.0f' % (V[i, 0]-b, V[i, 3]) if seen else 'NOTHING SEEN'))
+    out.append(judge('wakes up', len(beeps) == 3 and not slow, slow > 1, '%d of %d lines seen within a second of the beep (wanted 3 of 3, fails at 1)' % (len(beeps)-slow, len(beeps))))
+    touch = T[T[:, 1] > 0, 0]; prev = None; got = {}
+    for s in ('d_dots', 'w_city', 'w_hello'):
+        got[s] = []; drop = 0
+        for p in presses(part(F, s)):
+            if ((touch > p[0, 0]-.1) & (touch < p[-1, 0]+.05)).any(): drop += 1; prev = None; continue
+            o, _, _, prev = solve(L, p, prev); got[s].append(o)
+        if drop: print('left out: %d pushes in %s, a finger or hand was on the trackpad' % (drop, s))
+    n = sum(len(o) > 0 for o in got['d_dots']); out.append(judge('dots', n >= 3, bool(got['d_dots']) and n <= 1, '%d of %d taps drawn (wanted 3, fails at 1)' % (n, len(got['d_dots']))))
+    W = got['w_city']+got['w_hello']; n = sum(len(o) > 0 for o in W); k = n/len(W) if W else 0
+    out.append(judge('words drawn', k >= .9, bool(W) and k < .7, '%d of %d strokes drawn (wanted 90%%, fails under 70%%)' % (n, len(W))))
+    near = tot = 0
+    for w in ('city', 'hello'):
+        A = got['w_'+w]; H = held(part(F, 'f_'+w), part(T, 'f_'+w))
+        if len(A) != len(H) or not A: print('         %s: %d strokes without a finger, %d with: written differently, or a stroke broke. Not compared' % (w, len(A), len(H))); continue
+        d = [apart(h[:, 1:3], firm(a[:, :4])[:, 1:3]) if len(a) else 99 for h, a in zip(H, A)]; tot += len(d); near += sum(x <= 3 for x in d); print('         %s: ' % w+', '.join('%.1f' % x for x in d)+' mm from the finger-held strokes')
+    out.append(judge('words alike', tot >= 4 and near >= .8*tot, tot >= 4 and near < .5*tot, '%d of %d strokes within 3 mm (wanted 80%%, fails under 50%%)' % (near, tot)))
+    v = 'FAIL' if 'FAIL' in out else 'UNCLEAR' if 'UNCLEAR' in out else 'PASS'; print('VERDICT  '+v); return {'PASS': 0, 'FAIL': 1, 'UNCLEAR': 3}[v]
+
 # ---- made-up recordings
 def shape(c):
     t = np.linspace(0, 1, 60)
@@ -191,7 +221,7 @@ def shape(c):
     if c == '-': return np.c_[-30+60*t, 0*t]
     return np.zeros((60, 2))                           # a dab
 
-def made_up(path, good, seed=0, skip=None, late=False):
+def made_up(path, good, seed=0, skip=None, late=False, two=False):
     r = np.random.default_rng(seed); t = 1000.; out = []; z = np.zeros(3); ph = 0; hand = 230 if good else 70
     def push(c, at, secs, finger=None, pump=0):
         nonlocal t, z, ph
@@ -209,8 +239,22 @@ def made_up(path, good, seed=0, skip=None, late=False):
         if finger is None: z = z*.1+(r.normal()*3 if good else r.choice([0, 15, 45, 60]))*np.r_[1, X[-1]]     # what the next push finds
     def step(n):
         if n != skip: out.append('%.4f,P,%s,' % (t, n))
-    mid = MM/2
-    for s in STEPS:
+    mid = MM/2; fw = np.r_[1, .92*143, .1*85]*150
+    for s in ('ready b_1 b_2 b_3 d_dots w_city w_hello f_down f_city f_hello'.split() if two else ()):
+        step(s); t += 1.5
+        if s[0] == 'b':
+            t += 2; out.append('%.4f,P,beep,' % t); t += .5
+            if good or s == 'b_1': push('-', mid, .4)
+        if s == 'd_dots':
+            for i in range(3): push('.', mid+[30*i-30, 0], .15); t += .7
+        if s[:2] in ('w_', 'f_') and s != 'f_down':
+            for c in 'clos' if s[2:] == 'city' else 'lozc':
+                if s[0] == 'f':
+                    for _ in range(60): t += DT; out.append('%.4f,T,1,0.9200,0.1000,0.500' % t); out.append('%.4f,F,0.9200,0.1000,150.0,' % t)
+                push(c, mid, .45 if good else 1.3, fw if s[0] == 'f' else None); t += 0 if s[0] == 'f' else .7
+            if s[0] == 'f':
+                for _ in range(20): t += DT; out.append('%.4f,F,0.9200,0.1000,150.0,' % t)
+    for s in () if two else STEPS:
         if s == 'a_lift4' and late: t -= .4
         step(s); t += .8
         if s == 'a_hold': push('.', mid, 3)
@@ -237,4 +281,6 @@ if __name__ == '__main__':
     L = library(); d = tempfile.mkdtemp(); wrong = 0
     for nm, good, skip, late, want in (('should-pass', 1, None, 0, 0), ('should-fail', 0, None, 0, 1), ('step-missing', 1, 'a_dabs', 0, 3), ('late-and-touched', 1, None, 1, 3)):
         p = '%s/%s.csv' % (d, nm); made_up(p, good, skip=skip, late=late); got = analyse(p, L); os.remove(p); wrong += got != want; print('--', 'as expected' if got == want else 'WRONG', '\n')
+    for good, want in ((1, 0), (0, 1)):
+        p = d+'/words-%s.csv' % ('pass' if good else 'fail'); made_up(p, good, two=True); got = analyse(p, L); os.remove(p); wrong += got != want; print('--', 'as expected' if got == want else 'WRONG', '\n')
     os.rmdir(d); print('self test', 'passed' if not wrong else 'FAILED'); sys.exit(wrong > 0)

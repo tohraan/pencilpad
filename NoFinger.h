@@ -85,7 +85,9 @@ static int nfRead(double x, double y, double f, double t, int touched, double ga
 #ifdef __OBJC__
 @interface Pad () - (void)finish; @end
 // The one hook, called for every reading. Returns YES if the reading was dealt with here. Not in the menu bar app yet: there the resting finger also places the box.
+static double nfPush;           // when the Pencil was last felt with no finger down, for the self-paced recording
 static BOOL nfInk(Pad *p, double x, double y, double f, double t) {
+  if (!p->touches && f>10) nfPush = t;
   static int on = -1; if (on<0) { on = (getenv("NOFINGER") ? atoi(getenv("NOFINGER")) : [NSUserDefaults.standardUserDefaults boolForKey:@"noFinger"]) && ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]; nfForget(); }
   if (!on) return NO;
   static NfP out[NFO]; static BOOL mine; int n, ok = nfRead(x,y,f,t,p->touches>0,MAX(.07,3.2*p->dt),out,&n);

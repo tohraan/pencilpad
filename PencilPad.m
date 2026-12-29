@@ -30,8 +30,18 @@ static Step alone[] = { // --alone: can the Pencil be read with no finger down? 
   {"a_letters","Write c, l, o, s, z, big, one stroke each",14,0,0,0}, {"a_lift5","Lift",2,0,0,0},
   {"f_down","Now rest a finger firmly in a bottom corner, and leave it there",4,0,0,0},
   {"f_letters","Finger stays. The same again: c, l, o, s, z",14,0,0,0} };
+static Step alone2[] = { // here `secs` is the longest a step waits, together 88. x = seconds of silence before the beep
+  {"ready","Nothing on the trackpad. When you hear a beep, draw one line at once",6,0,0,0},
+  {"b_1","Wait for the beep, then draw one line",5,1,0,2}, {"b_2","Wait for the beep, then draw one line",7,3,0,2}, {"b_3","Wait for the beep, then draw one line",11,7,0,2},
+  {"d_dots","Tap three dots, left to right",6,0,0,0},
+  {"w_city","No finger. Write: city",12,0,0,0}, {"w_hello","No finger. Write: hello",12,0,0,0},
+  {"f_down","Now rest a finger firmly in a bottom corner, and leave it there",5,0,0,0},
+  {"f_city","Finger stays. Write: city",12,0,0,0}, {"f_hello","Finger stays. Write: hello",12,0,0,0} };
+static const int nAlone2 = sizeof alone2/sizeof *alone2;
+#define SPOKEN (steps==alone || steps==alone2)   // the recordings that talk, start and quit by themselves
+static double fakeNow; static double nowIs(void) { return fakeNow ? fakeNow : CFAbsoluteTimeGetCurrent(); }   // headless tests bring their own clock
 static Step *steps = usual; static int nSteps = sizeof usual/sizeof *usual;
-static BOOL quiet; static void speak(const char *s) { if (steps!=alone || quiet) return; static NSSpeechSynthesizer *v; if (!v) v = [NSSpeechSynthesizer new]; [v startSpeakingString:@(s)]; }
+static BOOL quiet; static void speak(const char *s) { if (!SPOKEN || quiet) return; static NSSpeechSynthesizer *v; if (!v) v = [NSSpeechSynthesizer new]; [v startSpeakingString:@(s)]; }
 
 #define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
 #define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
@@ -42,13 +52,14 @@ static int cmpD(const void*, const void*);
 #define TRACING (tr>=0 && tr<nTasks)
 @interface Pad () - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
 #include "NoFinger.h"
+static void a2Tick(Pad *p, double now);
 #include "Learn.h"
 #include "Reader.h"
 @implementation Pad
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)mouseDown:(NSEvent*)e {}
 - (void)clear { pts = [NSMutableData data]; raw = [NSMutableData data]; full = [NSMutableData data]; total = off = 0; down = NO; lastT = pt = -1; hasEnd = NO; if (!ink) ink = 40; self.needsDisplay = YES; }
-- (void)mark:(const char*)s { if (log) { fprintf(log,"%.4f,P,%s,,,\n",CFAbsoluteTimeGetCurrent(),s); fflush(log); } }
+- (void)mark:(const char*)s { if (log) { fprintf(log,"%.4f,P,%s,,,\n",nowIs(),s); fflush(log); } }
 - (void)keyDown:(NSEvent*)e {
   unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
   if (ls>=0) { [self learnKey:c]; return; }
@@ -60,9 +71,9 @@ static int cmpD(const void*, const void*);
   else if (c=='k' && setClick && getClick) { setClick(trackpad,!getClick(trackpad)); printf("trackpad click is %s\n",getClick(trackpad)?"ON":"OFF"); fflush(stdout); [self mark:getClick(trackpad)?"click_on":"click_off"]; }
   else if (c=='r'||c=='v'||c=='f') filmKey(c);
   else if (c==' ') [self begin]; }
-- (void)begin { [self clear]; step = 0; stepEnd = CFAbsoluteTimeGetCurrent()+steps[0].secs; [self mark:steps[0].name]; speak(steps[0].text); }
-- (void)tick { double now = clk = CFAbsoluteTimeGetCurrent();
-  if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; if (steps==alone) { puts("TEST COMPLETE: every step was recorded"); fflush(stdout); } speak("All done. Thank you"); if (steps==alone) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{ [NSApp terminate:nil]; }); } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; speak(steps[step].text); } }
+- (void)begin { [self clear]; step = 0; stepEnd = nowIs()+steps[0].secs; [self mark:steps[0].name]; speak(steps[0].text); }
+- (void)tick { double now = clk = nowIs(); if (steps==alone2) a2Tick(self,now);
+  if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; if (SPOKEN) { puts("TEST COMPLETE: every step was recorded"); fflush(stdout); } speak("All done. Thank you"); if (SPOKEN && !quiet) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{ [NSApp terminate:nil]; }); } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; speak(steps[step].text); } }
   if (down && now-lastT>GAP) [self finish];
   if (down) filmInk(); [self pageAt:now]; [self traceAt:now]; if (ls>=0) [self learnAt:now];
   static double next; if (trackpad && getClick && now>next) { next = now+1; if (getClick(trackpad)) { [self mark:"click_is_on"]; } else [self mark:"click_is_off"]; }
@@ -235,6 +246,7 @@ static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSM
 void filmLog(const char *s) { [pad mark:s]; }
 
 #include "Type.h"
+#include "Alone2.h"
 static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
 
 int main(int argc, char **argv) { @autoreleasepool {
@@ -243,6 +255,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>2 && !strcmp(argv[1],"--alonetest")) { // runs the --alone steps at once, silently and without the trackpad, and checks that each one is saved
     FILE *f = pad->log = fopen(argv[2],"wx"); if (!f) { puts("that file exists"); return 1; } quiet = YES; steps = alone; nSteps = sizeof alone/sizeof *alone; double secs = 0; [pad begin]; for (int i=0;i<nSteps;i++) { secs += steps[i].secs; pad->stepEnd = 0; [pad tick]; } fclose(f); pad->log = NULL;
     NSString *got = [NSString stringWithContentsOfFile:@(argv[2]) encoding:NSUTF8StringEncoding error:nil]; int lost = 0; for (int i=0;i<nSteps;i++) lost += ![got containsString:[NSString stringWithFormat:@",P,%s,",steps[i].name]]; printf("alone steps %d, %.0f seconds, lost %d, finished %s\n",nSteps,secs,lost,[got containsString:@",P,done,"]?"yes":"NO"); return lost>0; }
+  if (argc>2 && !strcmp(argv[1],"--alone2test")) { quiet = YES; steps = alone2; nSteps = nAlone2; return a2Test(pad,argv[2]); } // the self-paced recording with made-up writers and a made-up clock
   if (argc>2 && !strcmp(argv[1],"--selftest")) { // synthetic circle alone, then the same circle mixed with a finger at (.9,.12)
     for (int pass=0;pass<3;pass++) { double worst = 0, t = 0; [pad clear]; [pad touchN:0 x:0 y:0 size:0 t:0];
       if (pass) { [pad touchN:1 x:.9 y:.12 size:.5 t:0]; for (int i=0;i<90;i++) [pad forceX:.9 y:.12 f:MIN(30,i*4) t:t+=1/120.]; }
@@ -298,7 +311,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>2 && !strcmp(argv[1],"--learntest")) { wordsOnly = !!getenv("WORDS"); int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?NL+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
   // From here on the trackpad is live. A mistyped or missing option must never get this far
-  if (argc>1 && !strncmp(argv[1],"--",2)) { const char *live[] = {"--app","--on","--film","--trace","--alone","--learn","--words","--clickon"}; BOOL ok = NO; for (int i=0;i<8;i++) ok |= !strcmp(argv[1],live[i]); if (!ok) { fprintf(stderr,"unknown option, or something missing after it: %s\n",argv[1]); return 2; } }
+  if (argc>1 && !strncmp(argv[1],"--",2)) { const char *live[] = {"--app","--on","--film","--trace","--alone","--learn","--words","--clickon","--alone2"}; BOOL ok = NO; for (int i=0;i<9;i++) ok |= !strcmp(argv[1],live[i]); if (!ok) { fprintf(stderr,"unknown option, or something missing after it: %s\n",argv[1]); return 2; } }
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
   void *(*mk)(void) = dlsym(h,"MTDeviceCreateDefault"); int (*go)(void*,int) = dlsym(h,"MTDeviceStart");
   void (*rt)(void*,void*) = dlsym(h,"MTRegisterContactFrameCallback"); int (*rf)(void*,void*) = dlsym(h,"MTRegisterForceCentroidCallback");
@@ -313,18 +326,18 @@ int main(int argc, char **argv) { @autoreleasepool {
     buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }
     [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ typeTick(); }]; if (argc>1 && !strcmp(argv[1],"--on")) setWriting(YES); [NSApp run]; return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
-  NSString *path = [dir stringByAppendingFormat:argc>1 && !strcmp(argv[1],"--alone")?@"/alone-%.0f.csv":@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; wordsOnly = argc>1 && !strcmp(argv[1],"--words"); BOOL learn = wordsOnly || argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
+  NSString *path = [dir stringByAppendingFormat:argc>1 && !strncmp(argv[1],"--alone",7)?@"/alone-%.0f.csv":@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; wordsOnly = argc>1 && !strcmp(argv[1],"--words"); BOOL learn = wordsOnly || argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
   if (learn) { NSString *pd = [[dir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"practice"]; [NSFileManager.defaultManager createDirectoryAtPath:[pd stringByAppendingPathComponent:@"locked"] withIntermediateDirectories:YES attributes:nil error:nil];
     if (wordsOnly) { ls = 0; path = [pd stringByAppendingPathComponent:@"words-1.csv"]; from = doneIn(path); if (from>=ITEMS) { puts("the word practice is finished"); return 0; } printf("word practice, starting at %d of %d\n",from+1,ITEMS); }
     else for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } if (!wordsOnly) printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
   pad->log = fopen(path.UTF8String,learn?"a":"w"); if (learn && !pad->log) { puts("could not save the practice session"); return 1; } printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
   rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
-  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+  BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else if (argc>1 && !strcmp(argv[1],"--alone2")) { steps = alone2; nSteps = nAlone2; setenv("NOFINGER","1",1); } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
   w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];
   [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n){ [NSApp terminate:nil]; }];
   atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
   for (int i=0;i<3;i++) { signal(sig[i],SIG_IGN); src[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sig[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(src[i],^{ [NSApp terminate:nil]; }); dispatch_resume(src[i]); }
   if (setClick) setClick(dev,false); BOOL off = getClick && !getClick(dev); printf("trackpad click is %s\n",off?"OFF until you quit":"still ON"); fflush(stdout); [pad mark:off?"click_off":"click_on"];
   if (argc>1 && !strcmp(argv[1],"--film") && filmOpen(pad,dir)) [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n){ filmClose(); }];
-  [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ [pad tick]; }]; if (steps==alone) [pad begin];   // starts by itself: waiting for a key is how the first test was lost
+  [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ [pad tick]; }]; if (SPOKEN) [pad begin];   // starts by itself: waiting for a key is how the first test was lost
     [NSApp activateIgnoringOtherApps:YES]; [NSApp run]; } return 0; }
