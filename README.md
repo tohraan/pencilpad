@@ -97,6 +97,7 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 
 - **A finger must rest in a corner.** Without it the trackpad soon stops reporting the Pencil. Removing this need is the biggest open problem.
 - **The first touch is blind.** The trackpad cannot sense the Pencil before it presses.
+- **While PencilPad is on, only quick clicks work in the two bottom corners.** A press held longer than about 0.12 s counts as a finger resting to write. Click anywhere else as usual.
 - **Your writing hand must stay off the trackpad.** Its push would be mixed into the Pencil's.
 - **Type reads small letters a to z only.** No capitals, digits or punctuation.
 - **Marks do not scroll** with the page under them.
