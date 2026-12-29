@@ -16,8 +16,14 @@ static void setMode(int m) { if (m==WORDS && !M.nets) { say(@"Typing needs a rea
 // The same stroke, evenly spaced and lightly smoothed, in screen points. Uses the trimmed stroke unless trimming took a real piece of it.
 static NSData *lastStroke(NSData *d) { const Pt *p = d.bytes; long n = d.length/sizeof(Pt), s = n-1; if (n<1) return nil; while (s>0 && !p[s].start) s--; return [d subdataWithRange:NSMakeRange(s*sizeof(Pt),(n-s)*sizeof(Pt))]; }
 static CGFloat thick(double f) { return tool==HIGH && mode()==MARK ? 15 : 2.6*(.65+.9*MAX(0,MIN(1,(f-90)/330))); }
+// The place a share v of the way from reading j to the next, on a curve that leaves and arrives in the direction of the readings around it. Straight pieces show when the pen is fast, and across a click.
+static void between(const Pt *p, long n, long j, double v, double *o) { const Pt *P[4] = {p+MAX(0,j-1),p+j,p+MIN(n-1,j+1),p+MIN(n-1,j+2)}; double T = MAX(1e-3,P[2]->t-P[1]->t), a = P[1]->t-P[0]->t, b = P[3]->t-P[2]->t, m[2][2];
+  double D[3][2]; for (int k=0;k<3;k++) { D[k][0] = (P[k+1]->x-P[k]->x)*MMX; D[k][1] = (P[k+1]->y-P[k]->y)*MMY; } double L = hypot(D[1][0],D[1][1]);
+  for (int c=0;c<2;c++) { m[0][c] = a>1e-4?(D[0][c]/a*T+D[1][c]/T*a)/(a+T)*T:D[1][c]; m[1][c] = b>1e-4?(D[2][c]/b*T+D[1][c]/T*b)/(b+T)*T:D[1][c]; }
+  for (int k=0;k<2;k++) { double l = hypot(m[k][0],m[k][1]), s = l>1.5*L?1.5*L/l:1; m[k][0] *= s; m[k][1] *= s; } double w = v*v, z = w*v;
+  for (int c=0;c<2;c++) o[c] = (c?P[1]->y:P[1]->x)+((z-2*w+v)*m[0][c]+(3*w-2*z)*D[1][c]+(z-w)*m[1][c])/(c?MMY:MMX); }
 static NSData *clean(NSData *d, double sigma) { const Pt *p = d.bytes; long n = d.length/sizeof(Pt); if (!n) return nil; double *L = malloc(n*sizeof *L); L[0] = 0; for (long i=1;i<n;i++) L[i] = L[i-1]+hypot((p[i].x-p[i-1].x)*MMX,(p[i].y-p[i-1].y)*MMY);
-  long m = MAX(2,(long)(L[n-1]/.4)), j = 0; double *q = malloc(3*m*sizeof *q); for (long i=0;i<m;i++) { double u = L[n-1]*i/(m-1); while (j<n-2 && L[j+1]<u) j++; double v = n>1&&L[j+1]>L[j]?MAX(0,MIN(1,(u-L[j])/(L[j+1]-L[j]))):0; const Pt *a = p+j, *b = p+MIN(j+1,n-1); q[3*i] = a->x+(b->x-a->x)*v; q[3*i+1] = a->y+(b->y-a->y)*v; q[3*i+2] = a->f+(b->f-a->f)*v; }
+  long m = MAX(2,(long)(L[n-1]/.4)), j = 0; double *q = malloc(3*m*sizeof *q); for (long i=0;i<m;i++) { double u = L[n-1]*i/(m-1); while (j<n-2 && L[j+1]<u) j++; double v = n>1&&L[j+1]>L[j]?MAX(0,MIN(1,(u-L[j])/(L[j+1]-L[j]))):0; const Pt *a = p+j, *b = p+MIN(j+1,n-1); between(p,n,j,v,q+3*i); q[3*i+2] = a->f+(b->f-a->f)*v; }
   NSMutableData *o = [NSMutableData dataWithLength:m*sizeof(Dot)]; Dot *e = o.mutableBytes; int R = sigma>0?ceil(3*sigma/.4):0;
   for (long i=0;i<m;i++) { double s[3] = {0}, W = 0; int r = MIN(R,MIN(i,m-1-i)); for (int k=-r;k<=r;k++) { double g = exp(-.5*pow(k*.4/MAX(sigma,1e-6),2)); W += g; for (int c=0;c<3;c++) s[c] += g*q[3*(i+k)+c]; }   // the window narrows at the ends, so the ends stay put
     e[i] = (Dot){box.origin.x+s[0]/W*box.size.width,box.origin.y+s[1]/W*box.size.height,thick(s[2]/W)}; }
