@@ -20,8 +20,11 @@ static Task tasks[] = {
 static const int nTasks = sizeof tasks/sizeof *tasks;
 #define FIRST 7 // the live test skips the seven presses: they were miscounted and the pointer makes them unnecessary
 static BOOL isPress(int i) { return !tasks[i].path && !tasks[i].word; }
-#define MMX 143. // trackpad size in mm
-#define MMY 85.
+// Trackpad size in mm. The app asks the trackpad (in hundredths of a mm); a size that makes no sense is ignored, and within 1 mm of the usual one the usual one stays, so
+// old recordings and a trained reader fit exactly. A recording made on another size says so in a line of its own, which row() picks up on reading.
+static double MMX = 143, MMY = 85;
+static BOOL setSize(double w, double h) { if (!(w>=80 && w<=220 && h>=50 && h<=150 && w/h>1.2 && w/h<2.2)) return NO; if (fabs(w-143)<1 && fabs(h-85)<1) { w = 143; h = 85; } MMX = w; MMY = h; return YES; }
+static char *row(char *l, int n, FILE *f) { char *r = fgets(l,n,f); double t,w,h; if (r && sscanf(r,"%lf,P,pad_%lf_%lf",&t,&w,&h)==3) setSize(w,h); return r; }
 
 typedef struct { char c; double w; const char *path; } Glyph; // baseline 0, small letters 1 high
 static Glyph glyphs[] = { {'l',.3,"M .15 1.8 L .15 0"}, {'i',.3,"M .15 1 L .15 0 M .15 1.4 L .16 1.43"}, {'v',.8,"M 0 1 L .4 0 L .8 1"}, {'e',1,"M .05 .5 L .95 .5 a .5 .5 .45 .5 0 320"},
