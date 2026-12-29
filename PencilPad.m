@@ -250,7 +250,7 @@ static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s,
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = arrived = CFAbsoluteTimeGetCurrent();
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; pressAt(k.force,now); } [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
 
-// One app at a time: the one holding this lock. It ends with the process, however that ends.
+// One at a time, app or recording tool: the one holding this lock. It ends with the process, however that ends.
 static NSString *lockFile(void) { const char *t = getenv("GUARDFILE"); NSString *d = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad"]; if (t) return [@(t) stringByAppendingString:@".lock"]; [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]; return [d stringByAppendingPathComponent:@"lock"]; }
 static BOOL onlyOne(double wait) { int f = open(lockFile().fileSystemRepresentation,O_RDWR|O_CREAT|O_CLOEXEC,0600); if (f<0) return YES; while (flock(f,LOCK_EX|LOCK_NB)) { if (wait<=0) { close(f); return NO; } usleep(50000); wait -= .05; } return YES; }
 
@@ -337,6 +337,8 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>1 && !strcmp(argv[1],"--apptest")) return appTest();
   // From here on the trackpad is live. A mistyped or missing option must never get this far
   if (argc>1 && !strncmp(argv[1],"--",2)) { const char *live[] = {"--app","--on","--film","--trace","--alone","--learn","--words","--clickon"}; BOOL ok = NO; for (int i=0;i<8;i++) ok |= !strcmp(argv[1],live[i]); if (!ok) { fprintf(stderr,"unknown option, or something missing after it: %s\n",argv[1]); return 2; } }
+  // The app and the recording tools share one lock: two of them would fight over the click, and the guard of one would leave it off for the other. The wait is for a guard that is just finishing
+  if (argc<2 || strcmp(argv[1],"--clickon")) { BOOL test = !!getenv("GUARDFILE"); if (!onlyOne(test?0:2)) { puts("PencilPad is already open. Quit it first (pencil icon in the menu bar, Quit PencilPad), then try again"); return 1; } if (test) return 3; } // tests never go further
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
   void *(*mk)(void) = dlsym(h,"MTDeviceCreateDefault"); int (*go)(void*,int) = dlsym(h,"MTDeviceStart");
   void (*rt)(void*,void*) = dlsym(h,"MTRegisterContactFrameCallback"); int (*rf)(void*,void*) = dlsym(h,"MTRegisterForceCentroidCallback");
@@ -345,7 +347,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   int (*size)(void*,int*,int*) = dlsym(h,"MTDeviceGetSensorSurfaceDimensions"); int wide = 0, high = 0; if (size && !size(dev,&wide,&high)) setSize(wide/100.,high/100.);
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
   if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) { // the product: menu bar, floating strip, typing. Nothing written here is recorded, except words the user corrects
-    if (!onlyOne(2)) { puts("PencilPad is already open"); return 0; } // before anything touches the click. The wait is for a guard that is just finishing
+
     NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { M.nets = 0; puts("no reader: Mark and Draw only"); } else loadHand(res);
     FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine && M.nets) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
     startGuard(); clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
