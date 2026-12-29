@@ -90,7 +90,7 @@ static void useScreen(NSScreen *s) { if (!s) return; desk = s.frame; deskID = id
   CGFloat w = barWidth(), low = s.visibleFrame.origin.y+10; barTop = low+44; [bar setFrame:NSMakeRect(NSMidX(desk)-w/2,low,w,44) display:YES]; }
 static CGPoint pointer(void) { CGEventRef e = CGEventCreate(NULL); CGPoint p = CGEventGetLocation(e); CFRelease(e); return p; }
 // A click in a corner is held back until it is clear what the finger is doing: a quick one is passed on, one that comes from settling down to write is not.
-static CGEventRef early; static BOOL owed; static NSMutableArray *posted; // owed: we sent the button-down ourselves, so its real up must follow through the same door or it may arrive first. Tests look at `posted`
+static CGEventRef early; static double earlyT; static BOOL owed; static NSMutableArray *posted; // owed: we sent the button-down ourselves, so its real up must follow through the same door or it may arrive first. Tests look at `posted`
 static void post(CGEventRef e) { CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); if (dry) [posted addObject:@(CGEventGetType(e))]; else CGEventPost(kCGHIDEventTap,e); }
 static void clickLater(BOOL real) { if (!early) return; if (real) { post(early); pressed = owed = YES; } CFRelease(early); early = NULL; }
 static void letGo(void);
@@ -99,7 +99,7 @@ static void letGo(void) { clickLater(YES); if (held) clickOn(); cand = held = NO
 static BOOL boxSet, firm; // the box has its place for this session; the finger has been firm enough during this hold
 static NSString *hint(void) { if (!held) firm = NO; else if (pad->b0>=FIRM) firm = YES; // what is wrong, if anything. Never while writing, except the one thing that stops the ink
   if (pad->hand) return @"Your writing hand is touching the trackpad"; if (pad->down || pad->clk-pad->inkT<3) return nil; if (pad->b0<(firm?.7:1)*FIRM) return @"Press your resting finger firmer"; return pad->dt>.02 && pad->clk-pad->stillT>2.5 ? @"Roll your resting finger a tiny bit" : nil; } // only if readings really come slowly: rolling bends the ink
-static void look(double t) { [pad settle:t]; if (held || cand ? !pad->anchor || (!held && pad->hand) : NO) letGo(); } // the hold lasts as long as the pad believes in the finger, so both ride through the same flickers
+static void look(double t) { [pad settle:t]; if (early && t-earlyT>.3) clickLater(YES); if (held || cand ? !pad->anchor || (!held && pad->hand) : NO) letGo(); } // the hold lasts as long as the pad believes in the finger, so both ride through the same flickers
 static void fingerAt(int n, double x, double y, double t) { frameT = t; // `look` ends a rest, settled or not, once the pad stops believing in the finger. If it flickers while settling, the wait starts again
   if (lastN!=1 && n==1 && !held && CORNER(x,y)) { cand = YES; landT0 = firstT = t; landX = x; landY = y; if (!dry) hold = pointer(); }
   else if (cand && !held && n==1 && CORNER(x,y)) { if (hypot((x-landX)*MMX,(y-landY)*MMY)>2) { if (!dry && t-firstT>.4) hold = pointer(); landT0 = t; landX = x; landY = y; } } // still sliding: wait until it rests

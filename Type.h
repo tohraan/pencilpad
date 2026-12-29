@@ -48,7 +48,7 @@ static CGEventRef onEvent(CGEventTapProxy x, CGEventType k, CGEventRef e, void *
   if (!writing || CGEventGetIntegerValueField(e,kCGEventSourceUserData)==MINE) return e;
   if (k==kCGEventLeftMouseUp ? early || owed : k==kCGEventLeftMouseDragged && early) { clickLater(YES); if (k==kCGEventLeftMouseUp) pressed = owed = NO; else cand = NO; CGEventRef c = CGEventCreateCopy(e); post(c); CFRelease(c); return NULL; } // after the button went down, in that order
   if (held && k==kCGEventLeftMouseUp && pressed) { pressed = NO; return e; } // a click that began before the finger settled must still end
-  if (cand && !held && k==kCGEventLeftMouseDown) { clickLater(NO); early = CGEventCreateCopy(e); return NULL; }
+  if (cand && !held && k==kCGEventLeftMouseDown) { clickLater(NO); early = CGEventCreateCopy(e); earlyT = pad->clk; return NULL; }
   if (k==kCGEventLeftMouseDown) owed = NO;
   if (!held) { if (k==kCGEventLeftMouseDown) pressed = YES; else if (k==kCGEventLeftMouseUp) pressed = NO; return e; } if (k==kCGEventMouseMoved || k==kCGEventLeftMouseDragged) if (!going) CGWarpMouseCursorPosition(hold); return NULL; }
 // Runs only while the resting finger is down, so ordinary typing never passes through PencilPad.
