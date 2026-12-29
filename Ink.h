@@ -18,8 +18,14 @@ static void setMode(int m) { if (m==WORDS && !M.nets) { say(@"Typing needs a rea
 // The same stroke, evenly spaced and lightly smoothed, in screen points. Uses the trimmed stroke unless trimming took a real piece of it.
 static NSData *lastStroke(NSData *d) { const Pt *p = d.bytes; long n = d.length/sizeof(Pt), s = n-1; if (n<1) return nil; while (s>0 && !p[s].start) s--; return [d subdataWithRange:NSMakeRange(s*sizeof(Pt),(n-s)*sizeof(Pt))]; }
 static CGFloat thick(double f) { return tool==HIGH && mode()==MARK ? 15 : 2.6*(.65+.9*MAX(0,MIN(1,(f-90)/330))); }
+// The place a share v of the way from reading j to the next, on a curve that leaves and arrives in the direction of the readings around it. Straight pieces show when the pen is fast, and across a click.
+static void between(const Pt *p, long n, long j, double v, double *o) { const Pt *P[4] = {p+MAX(0,j-1),p+j,p+MIN(n-1,j+1),p+MIN(n-1,j+2)}; double T = MAX(1e-3,P[2]->t-P[1]->t), a = P[1]->t-P[0]->t, b = P[3]->t-P[2]->t, m[2][2];
+  double D[3][2]; for (int k=0;k<3;k++) { D[k][0] = (P[k+1]->x-P[k]->x)*MMX; D[k][1] = (P[k+1]->y-P[k]->y)*MMY; } double L = hypot(D[1][0],D[1][1]);
+  for (int c=0;c<2;c++) { m[0][c] = a>1e-4?(D[0][c]/a*T+D[1][c]/T*a)/(a+T)*T:D[1][c]; m[1][c] = b>1e-4?(D[2][c]/b*T+D[1][c]/T*b)/(b+T)*T:D[1][c]; }
+  for (int k=0;k<2;k++) { double l = hypot(m[k][0],m[k][1]), s = l>1.5*L?1.5*L/l:1; m[k][0] *= s; m[k][1] *= s; } double w = v*v, z = w*v;
+  for (int c=0;c<2;c++) o[c] = (c?P[1]->y:P[1]->x)+((z-2*w+v)*m[0][c]+(3*w-2*z)*D[1][c]+(z-w)*m[1][c])/(c?MMY:MMX); }
 static NSData *clean(NSData *d, double sigma) { const Pt *p = d.bytes; long n = d.length/sizeof(Pt); if (!n) return nil; double *L = malloc(n*sizeof *L); L[0] = 0; for (long i=1;i<n;i++) L[i] = L[i-1]+hypot((p[i].x-p[i-1].x)*MMX,(p[i].y-p[i-1].y)*MMY);
-  long m = MAX(2,(long)(L[n-1]/.4)), j = 0; double *q = malloc(3*m*sizeof *q); for (long i=0;i<m;i++) { double u = L[n-1]*i/(m-1); while (j<n-2 && L[j+1]<u) j++; double v = n>1&&L[j+1]>L[j]?MAX(0,MIN(1,(u-L[j])/(L[j+1]-L[j]))):0; const Pt *a = p+j, *b = p+MIN(j+1,n-1); q[3*i] = a->x+(b->x-a->x)*v; q[3*i+1] = a->y+(b->y-a->y)*v; q[3*i+2] = a->f+(b->f-a->f)*v; }
+  long m = MAX(2,(long)(L[n-1]/.4)), j = 0; double *q = malloc(3*m*sizeof *q); for (long i=0;i<m;i++) { double u = L[n-1]*i/(m-1); while (j<n-2 && L[j+1]<u) j++; double v = n>1&&L[j+1]>L[j]?MAX(0,MIN(1,(u-L[j])/(L[j+1]-L[j]))):0; const Pt *a = p+j, *b = p+MIN(j+1,n-1); between(p,n,j,v,q+3*i); q[3*i+2] = a->f+(b->f-a->f)*v; }
   NSMutableData *o = [NSMutableData dataWithLength:m*sizeof(Dot)]; Dot *e = o.mutableBytes; int R = sigma>0?ceil(3*sigma/.4):0;
   for (long i=0;i<m;i++) { double s[3] = {0}, W = 0; int r = MIN(R,MIN(i,m-1-i)); for (int k=-r;k<=r;k++) { double g = exp(-.5*pow(k*.4/MAX(sigma,1e-6),2)); W += g; for (int c=0;c<3;c++) s[c] += g*q[3*(i+k)+c]; }   // the window narrows at the ends, so the ends stay put
     e[i] = (Dot){box.origin.x+s[0]/W*box.size.width,box.origin.y+s[1]/W*box.size.height,thick(s[2]/W)}; }
@@ -120,20 +126,17 @@ static void pressAt(double f, double t) { limpT = f>=5 ? 0 : limpT ?: t; if (!ca
 
 static void eraseAlong(NSData *d) { const Dot *p = d.bytes; long n = d.length/sizeof(Dot); NSMutableArray *gone = [NSMutableArray array]; for (Mark *m in marks()) { NSRect r = NSInsetRect(bounds(m->d),-6,-6); BOOL hit = NO; for (long i=0;i<n && !hit;i++) if (NSPointInRect(NSMakePoint(p[i].x,p[i].y),r)) { const Dot *q = m->d.bytes; for (long k=0;k<m->d.length/sizeof(Dot);k++) if (hypot(q[k].x-p[i].x,q[k].y-p[i].y)<9+q[k].w/2) { hit = YES; break; } } if (hit) [gone addObject:m]; }
   if (gone.count) { keep(); [marks() removeObjectsInArray:gone]; inkShow(); } }
-static double BEND = 1.4; // a lead-in is nearly straight. If the piece trimmed off the start is longer than this times its own span, it was real writing
-static NSData *best(NSData *s, NSData *u) { if (!u.length) return s; const Pt *p = u.bytes, *q = s.bytes; long n = u.length/sizeof(Pt), k = 0; double L = 0; while (k<n-1 && p[k+1].t<=q->t) { k++; L += hypot((p[k].x-p[k-1].x)*MMX,(p[k].y-p[k-1].y)*MMY); }
-  double C = hypot((p[k].x-p->x)*MMX,(p[k].y-p->y)*MMY); return L>8.5 && L>BEND*C ? u : s; }
 static NSPoint sentEnd; static NSString *sentApp;   // where the last stroke sent to an app ended, and which app
 static BOOL lastEnd(NSPoint *e) { // the exact last point of the last finished stroke
   if (mode()==DRAW) { *e = sentEnd; return [sentApp isEqual:front]; } Mark *k = marks().lastObject; if (!k || !k->d.length) return NO; NSData *d = k->d; const Dot *p = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; *e = NSMakePoint(p->x,p->y); return YES; }
 static BOOL hushed, leaving; // a password field was active during this stroke; the app is being left
 static void inkAt(double t) { // called 60 times a second in Mark and Draw
   hushed |= secret(); if (pad->down) { if (held && tool==ERASE && mode()==MARK) eraseAlong(clean(lastStroke(pad->pts),0)); return; }
-  BOOL hush = hushed; hushed = NO; if (!pad->pts.length) return; if (!wasHeld) { [pad clear]; return; }
+  BOOL hush = hushed; hushed = NO; if (!pad->drawn.length) return; if (!wasHeld) { [pad clear]; return; }
   // everything finished since the last call, oldest first
-  const Pt *p = pad->pts.bytes; long n = pad->pts.length/sizeof(Pt); const Pt *f = pad->full.bytes; long m = pad->full.length/sizeof(Pt); long a = 0, fa = 0;
-  while (a<n) { long b = a+1, fb = fa+1; while (b<n && !p[b].start) b++; while (fb<m && !f[fb].start) fb++; NSData *s = [NSData dataWithBytes:p+a length:(b-a)*sizeof(Pt)], *u = fa<m?[NSData dataWithBytes:f+fa length:(fb-fa)*sizeof(Pt)]:nil; s = best(s,u); a = b; fa = fb;
-    NSData *d = clean(s,.8); if (!d) continue; if (mode()==MARK && tool==ERASE) { eraseAlong(d); continue; }
+  const Pt *p = pad->drawn.bytes; long n = pad->drawn.length/sizeof(Pt), a = 0;
+  while (a<n) { long b = a+1; while (b<n && !p[b].start) b++; NSData *s = [NSData dataWithBytes:p+a length:(b-a)*sizeof(Pt)]; a = b;
+    NSData *d = clean(s,0); if (!d) continue; if (mode()==MARK && tool==ERASE) { eraseAlong(d); continue; }
     if (mode()==DRAW && tool==ERASE && (hush || leaving)) continue; if (mode()==DRAW && hush) say(@"Password field: kept as a mark, not drawn in the app");
     if (mode()==DRAW && !hush && !leaving) { const Dot *z = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; sentEnd = NSMakePoint(z->x,z->y); sentApp = front; dry ? (void)(going = d) : sendStroke(d); continue; }
     static BOOL told; if (hush && !told && mode()==MARK) { told = YES; say(@"A password field is active: ink made now is not saved for later"); }
@@ -155,7 +158,7 @@ static void ring(NSPoint c, double r, NSColor *k, BOOL full) { NSBezierPath *o =
   BOOL seen = pad->clk-pad->pt<.12, ready = !pad->hand && pad->b0>=FIRM; // tracking state: amber = not ready, green = ready, blue = Pencil felt
   ring(NSMakePoint(NSMinX(box)+16,NSMaxY(box)-16),5,!ready?NSColor.systemOrangeColor:pad->down||seen?NSColor.systemBlueColor:NSColor.systemGreenColor,YES);
   NSPoint e; if (!pad->down && lastEnd(&e)) { ring(e,7,inkColour(colour),NO); ring(e,1.5,inkColour(colour),YES); }      // the last stroke ended here
-  if (pad->down) { NSMutableData *u = [lastStroke(pad->pts) mutableCopy]; if (pad->anchor && u.length<4000*sizeof(Pt)) steady(u.mutableBytes,u.length/sizeof(Pt),pad->ax,pad->ay,YES); NSData *d = clean(u,.4); if (tool==ERASE) { const Dot *p = d.bytes; long n = d.length/sizeof(Dot); if (n) { NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p[n-1].x-10,p[n-1].y-10,20,20)]; [NSColor.systemRedColor setStroke]; [o stroke]; } } else { faint(d,mode()==MARK?tool:PEN,inkColour(colour)); long n = d.length/sizeof(Dot); if (n) { const Dot *p = (const Dot*)d.bytes+n-1; ring(NSMakePoint(p->x,p->y),4,inkColour(colour),YES); } } }  // unfinished: lighter, with a dot at the tip
+  if (pad->down) { NSMutableData *u = [lastStroke(pad->pts) mutableCopy]; NSData *k = inkStroke(u.bytes,u.length/sizeof(Pt),pad->anchor,pad->ax,pad->ay); NSData *d = clean(k,0); if (tool==ERASE) { const Dot *p = d.bytes; long n = d.length/sizeof(Dot); if (n) { NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p[n-1].x-10,p[n-1].y-10,20,20)]; [NSColor.systemRedColor setStroke]; [o stroke]; } } else { faint(d,mode()==MARK?tool:PEN,inkColour(colour)); long n = d.length/sizeof(Dot); if (n) { const Dot *p = (const Dot*)d.bytes+n-1; ring(NSMakePoint(p->x,p->y),4,inkColour(colour),YES); } } }  // unfinished: lighter, with a dot at the tip
   else if (pad->clk-pad->pt<.12) { NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(box.origin.x+pad->px*box.size.width-4,box.origin.y+pad->py*box.size.height-4,8,8)]; [inkColour(colour) setStroke]; [o stroke]; } } @end // light press: shows where the Pencil is
 
 static const struct { const char *sym, *tip; unichar key; } btn[] = { {"highlighter","Mark",'m'},{"pencil.and.outline","Draw in app",'d'},{"character.cursor.ibeam","Type",'t'},{0},{"pencil.tip","Pen",'p'},{"pencil.line","Highlighter",'h'},{"eraser","Eraser",'e'},{0},{"1",0,'1'},{"2",0,'2'},{"3",0,'3'},{"4",0,'4'},{"5",0,'5'},{0},{"arrow.uturn.backward","Undo",'z'},{"doc.on.doc","Copy",'c'},{"trash","Clear",'x'},{0},{"arrow.up.left.and.arrow.down.right","Whole screen",'f'},{"rectangle.fill","White page",'w'} };
