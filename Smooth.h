@@ -40,6 +40,8 @@ static void smooth(Pt *p, long n, BOOL anchor, double ax, double ay) { double F[
 static double E0 = .5, E1 = .4, ENEAR = .15, TAP = 100; // share of the usual push where the start and the end count for sure; seconds from an end where a line towards the finger is suspect; push of a real tap
 static double BEND = 1.4; // a lead-in is nearly straight: longer than this times its own span, it was real writing
 static double way(Pt a, Pt b, double *x, double *y) { *x = (b.x-a.x)*MMX; *y = (b.y-a.y)*MMY; return hypot(*x,*y); }
+static long giveBack(const Pt *p, long i, long other, double least, double angle, double faster) { double x,y,u,w; // from i back towards the start, for as long as it carries on the line: the same direction and no faster. A click may lie in between
+  while (i>0) { long in = MIN(i+6,other); if (in==i || p[i-1].f<least) break; double L = way(p[i-1],p[i],&x,&y), V = way(p[i],p[in],&u,&w), dt = p[i].t-p[i-1].t, t = p[in].t-p[i].t; if (far(p[i-1],p[i]) || dt>.09 || L>faster*V*dt/MAX(1e-3,t)+.05 || (L>.05 && x*u+y*w<L*V*cos(angle*M_PI/180))) break; i--; } return i; }
 static NSRange inkRange(const Pt *p, long n, BOOL anchor, double ax, double ay) { if (n<2) return NSMakeRange(0,0); double *v = malloc(n*sizeof *v); for (long i=0;i<n;i++) v[i] = p[i].f; qsort(v,n,sizeof *v,cmpD); double peak = v[(long)(.7*n)]; free(v);
   double a=9,b=-9,c=9,d=-9,m=0; for (long i=0;i<n;i++) { a = MIN(a,p[i].rx); b = MAX(b,p[i].rx); c = MIN(c,p[i].ry); d = MAX(d,p[i].ry); m = MAX(m,p[i].f); } if (p[n-1].t-p[0].t<.06 && m>=TAP && hypot((b-a)*MMX,(d-c)*MMY)<3) return NSMakeRange(0,n);
   long i = 0, j = n-1, k = (p[n-1].t-p[0].t)/(n-1)>.02?1:4; while (i<j && p[i].f<E0*peak) i++; while (j>i && p[j].f<E1*peak) j--;
@@ -47,7 +49,7 @@ static NSRange inkRange(const Pt *p, long n, BOOL anchor, double ax, double ay) 
   while (j-i>k && p[n-1].t-p[j].t<ENEAR && p[j].f<.95*peak && TOFINGER(j-k,j)) j--; while (j-i>k && p[i].t-p[0].t<ENEAR && p[i].f<.95*peak && TOFINGER(i+k,i)) i++;
   long e = i; while (e<j && p[e].f<.7*peak) e++; long g = e; double x,y,u,w,V; while (g<j && way(p[e],p[g],&x,&y)<6) g++; double U = way(p[i],p[e],&x,&y); V = way(p[e],p[g],&u,&w); if (U>3 && U<20 && V>3 && x*u+y*w<U*V*cos(M_PI/4)) i = e; // a light slide to the place, then a turn into the real stroke
   for (long q=MIN(i+6,j);q>i;q--) if (far(p[q-1],p[q])) { i = q; break; } for (long q=MAX(j-5,i+1);q<=j;q++) if (far(p[q-1],p[q])) { j = q-1; break; } // a jump just after landing or just before lifting is not writing
-  double L = 0; for (long q=1;q<=i;q++) L += way(p[q-1],p[q],&x,&y); if (L>8.5 && L>BEND*way(p[0],p[i],&x,&y)) i = 0; // long and bent: that was writing
+  double L = 0; for (long q=1;q<=i;q++) L += way(p[q-1],p[q],&x,&y); if (L>8.5 && L>BEND*way(p[0],p[i],&x,&y)) i = giveBack(p,i,j,.15*peak,60,1.5); // long and bent: that was writing
   return j-i<k ? NSMakeRange(0,0) : NSMakeRange(i,j-i+1); }
 
 // A long stroke in blocks. Blocks that can no longer change are remembered, so a reading costs the same after ten seconds as after three.
