@@ -78,15 +78,16 @@ enum { ASLEEP = 1, SWITCHED = 2 }; static int away, nap[3]; static BOOL wasOn, h
 static void leave(int why) { nap[why]++; if (!away || writing) { wasOn = writing; hadBox = boxSet; } away |= why; setWriting(NO); }
 static void comeBack(int why, int tries, int n) { if (n!=nap[why] || !(away&why)) return; if ((lost = !padStart()) && tries>0) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ comeBack(why,tries-1,n); }); return; }
   away &= ~why; if (away || !wasOn) return; setWriting(YES); boxSet = hadBox; }
+static void toggle(void) { if (away) { lost = YES; away = 0; } setWriting(!writing); } // by hand
 static void watchSleep(void) { NSNotificationCenter *c = NSWorkspace.sharedWorkspace.notificationCenter; void (^on)(NSString*,void(^)(void)) = ^(NSString *n, void (^f)(void)) { [c addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { f(); }]; };
   on(NSWorkspaceWillSleepNotification,^{ leave(ASLEEP); }); on(NSWorkspaceSessionDidResignActiveNotification,^{ leave(SWITCHED); }); on(NSWorkspaceSessionDidBecomeActiveNotification,^{ comeBack(SWITCHED,10,nap[SWITCHED]); });
   on(NSWorkspaceDidWakeNotification,^{ int n = nap[ASLEEP]; dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ comeBack(ASLEEP,10,n); }); }); }
 static EventHotKeyRef hot[5]; static struct { int id; UInt32 k, m; } hk[] = {{1,kVK_ANSI_P,controlKey|optionKey},{2,kVK_ANSI_Z,controlKey|optionKey},{10,kVK_ANSI_1,controlKey},{11,kVK_ANSI_2,controlKey},{12,kVK_ANSI_3,controlKey}};
 static void wordKeys(BOOL on) { for (int i=1;i<5;i++) if (on && !hot[i]) { EventHotKeyID d = {'PnPd',hk[i].id}; RegisterEventHotKey(hk[i].k,hk[i].m,d,GetApplicationEventTarget(),0,&hot[i]); } else if (!on && hot[i]) { UnregisterEventHotKey(hot[i]); hot[i] = NULL; } }
-static OSStatus onHot(EventHandlerCallRef h, EventRef e, void *u) { EventHotKeyID i; GetEventParameter(e,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof i,NULL,&i); if (i.id==1) setWriting(!writing); else if (writing && i.id==2) takeBack(); else if (writing) choose(pad,i.id-10); return noErr; }
+static OSStatus onHot(EventHandlerCallRef h, EventRef e, void *u) { EventHotKeyID i; GetEventParameter(e,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof i,NULL,&i); if (i.id==1) toggle(); else if (writing && i.id==2) takeBack(); else if (writing) choose(pad,i.id-10); return noErr; }
 @interface Menu : NSObject @end
 @implementation Menu
-- (void)toggle:(id)s { setWriting(!writing); }
+- (void)toggle:(id)s { toggle(); }
 - (void)login:(NSMenuItem*)s { NSError *e; SMAppService *a = SMAppService.mainAppService; if (a.status==SMAppServiceStatusEnabled) [a unregisterAndReturnError:&e]; else [a registerAndReturnError:&e]; s.state = a.status==SMAppServiceStatusEnabled; if (e) NSLog(@"open at login: %@",e.localizedDescription); }
 - (void)words:(id)s { NSString *f = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"my-words.txt"]; NSString *d = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad"]; [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]; f = [d stringByAppendingPathComponent:@"my-words.txt"]; if (![NSFileManager.defaultManager fileExistsAtPath:f]) [@"tohraan\n" writeToFile:f atomically:YES encoding:NSUTF8StringEncoding error:nil]; [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:f]]; }
 @end
