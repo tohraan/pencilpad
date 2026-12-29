@@ -127,6 +127,7 @@ static void inkAt(double t) { // called 60 times a second in Mark and Draw
     NSData *d = clean(s,.8); if (!d) continue; if (mode()==MARK && tool==ERASE) { eraseAlong(d); continue; }
     if (mode()==DRAW && tool==ERASE && (hush || leaving)) continue; if (mode()==DRAW && hush) say(@"Password field: kept as a mark, not drawn in the app");
     if (mode()==DRAW && !hush && !leaving) { const Dot *z = (const Dot*)d.bytes+d.length/sizeof(Dot)-1; sentEnd = NSMakePoint(z->x,z->y); sentApp = front; dry ? (void)(going = d) : sendStroke(d); continue; }
+    static BOOL told; if (hush && !told && mode()==MARK) { told = YES; say(@"A password field is active: ink made now is not saved for later"); }
     Mark *k = [Mark new]; k->d = d; k->tool = mode()==DRAW ? PEN : tool; k->col = colour; k->hush = hush; keep(); [marks() addObject:k]; inkShow(); }
   [pad clear]; }
 static void lastInk(void) { [pad finish]; if (mode()!=WORDS) inkAt(pad->clk); } // the stroke in progress, before something ends it
