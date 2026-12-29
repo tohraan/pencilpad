@@ -9,6 +9,8 @@ strokes() { "$D/PencilPad" --selftest self.png > s.out; cat s.out
   [ "$(grep -c 'strokes=1 .*false_ink=0' s.out)" = 3 ] || { echo "FAIL: stroke test"; return 1; }
   awk -F'worst_error=' '/worst_error/ && $2>.05 {bad=1} END {exit bad}' s.out || { echo "FAIL: stroke error too large"; return 1; }; }
 options() { "$D/PencilPad" --alonetest alone.csv > a.out; cat a.out; grep -q 'lost 0, finished yes' a.out || { echo "FAIL: recording steps lost"; return 1; }
+  "$D/PencilPad" --alone2test alone2.csv > a2.out; tail -1 a2.out; grep -q 'alone2 problems 0' a2.out || { echo "FAIL: second no-finger recording"; return 1; }
+  python3 train/alone.py --selftest > n.out 2>&1 || { tail -20 n.out; echo "FAIL: judge of no-finger recordings"; return 1; }; tail -1 n.out
   if "$D/PencilPad" --no-such-option > u.out 2>&1; then echo "FAIL: an unknown option was accepted"; return 1; fi; grep -q 'unknown option' u.out || { echo "FAIL: unknown option not reported"; return 1; }; }
 words() { WORDS=1 "$D/PencilPad" --learntest words.csv > w.out; cat w.out; grep -q 'problems 0' w.out || { echo "FAIL: word practice"; return 1; }; }
 reader() { "$D/PencilPad" --learntest practice/session-1.csv > l.out; cat l.out; grep -q 'problems 0' l.out || { echo "FAIL: practice mode"; return 1; }
