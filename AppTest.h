@@ -20,7 +20,7 @@ static void testTouches(void) {
   off = line(40,170,1,.5,.5,0,NO); check(off>0 && !held,@"finger leaves while a hand stays: the pointer is freed");
   off = line(40,170,0,0,0,-1,NO); check(off>0 && !held,@"finger lifts: the pointer is freed");
   Touch q[3] = {0}; double x,y,s; q[0].x = .5; q[0].y = .5; q[0].state = 4; q[1].x = .9; q[1].y = .1; q[1].state = 4; q[2].x = .6; q[2].y = .5; q[2].state = 2;
-  check(contacts(q,3,&x,&y,&s)==2 && x>.8,@"hovering is not a touch, and the finger in the corner is found behind the hand"); q[1].state = 7; check(contacts(q,3,&x,&y,&s)==1 && x<.6,@"finger leaving, hand staying: reported as gone");
+  check(contacts(q,3,&x,&y,&s)==2 && x>.8,@"hovering is not a touch, and the finger in the corner is found behind the hand"); q[1].state = 6; check(contacts(q,3,&x,&y,&s)==2 && x>.8,@"a resting finger said to linger still counts"); q[1].x = .3; q[1].y = .6; check(contacts(q,3,&x,&y,&s)==1 && x<.6,@"finger gone from the list, hand staying: reported as gone"); q[1].x = .9; q[1].y = .1; check(contacts(q,3,&x,&y,&s)==1 && x<.6,@"a new contact that only lingers does not count");
   q[0].state = q[2].state = 6; check(contacts(q,3,&x,&y,&s)==0,@"only lingering contacts: none"); for (int i=0;i<3;i++) q[i].state = 99; check(contacts(q,3,&x,&y,&s)==3,@"unknown states: count them all"); }
 // Redraw. Made-up strokes across the page; the kept picture must equal painting everything, whatever is done to the marks.
 static Mark *madeUp(int tl) { static unsigned r = 7; 

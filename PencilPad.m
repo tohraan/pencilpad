@@ -242,9 +242,10 @@ static void readItem(Pad *pad, NSMutableString *o, int i, const char *w) { stati
 static void fingerAt(int n, double x, double y, double t); static void pressAt(double f, double t);
 // What the app is told about the contacts: how many, and where the resting finger is. If none is in a corner, the finger is gone: say "one, elsewhere", however many there are.
 // Apple's states: 1 starting, 2 hovering, 3 making contact, 4 touching, 5 breaking contact, 6 lingering, 7 leaving. Only 3 to 5 touch. If no state makes sense, count them all.
-static int contacts(const Touch *t, int n, double *x, double *y, double *s) { static double lx, ly; int k = 0, at = -1, first = -1; BOOL known = NO; double best = 1e9; for (int i=0;i<n;i++) known |= t[i].state>=1 && t[i].state<=7;
-  for (int i=0;i<n;i++) { if (known && (t[i].state<3 || t[i].state>5)) continue; k++; if (first<0) first = i; double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<best) { best = d; at = i; } }
-  if (!k) { *x = *y = *s = 0; return 0; } if (at<0) { at = first; k = 1; } else { lx = t[at].x; ly = t[at].y; } *x = t[at].x; *y = t[at].y; *s = t[at].size; return k; }
+// This list is not proven on hardware yet, so a finger already resting stays counted, whatever its state, for as long as the trackpad lists it.
+static int contacts(const Touch *t, int n, double *x, double *y, double *s) { static double lx, ly; static BOOL had; int k = 0, keep = -1; double near = .08; for (int i=0;i<n && had;i++) { double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<near) { near = d; keep = i; } } int at = -1, first = -1; BOOL known = NO; double best = 1e9; for (int i=0;i<n;i++) known |= t[i].state>=1 && t[i].state<=7;
+  for (int i=0;i<n;i++) { if (known && i!=keep && (t[i].state<3 || t[i].state>5)) continue; k++; if (first<0) first = i; double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<best) { best = d; at = i; } }
+  had = at>=0; if (!k) { *x = *y = *s = 0; return 0; } if (at<0) { at = first; k = 1; } else { lx = t[at].x; ly = t[at].y; } *x = t[at].x; *y = t[at].y; *s = t[at].size; return k; }
 static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s, now = CFAbsoluteTimeGetCurrent(); n = contacts(t,n,&x,&y,&s);
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
 static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = arrived = CFAbsoluteTimeGetCurrent();
