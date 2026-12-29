@@ -28,7 +28,7 @@ static void drawInk(NSData*, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat);
 - (double)since { return MAX(MAX(inkT,pt),anchor?landT:0); }   // the pause restarts when the resting finger comes back, so lifting it mid-letter costs nothing
 - (void)learnTo:(int)i { li = MAX(0,i); [self clear]; inkT = 0; [self mark:li<ITEMS?[NSString stringWithFormat:@"learn_%d_%@",li,item(ls,li)].UTF8String:"learn_end"]; }
 // An item ends after a pause in writing. Lifting the resting finger never ends it.
-- (void)learnAt:(double)t { if (!anchor) landT = t; if (li>=ITEMS || down || !pts.length || t-[self since]<[self wait]) return;
+- (void)learnAt:(double)t { [self settle:t]; if (!anchor) landT = t; if (li>=ITEMS || down || !pts.length || t-[self since]<[self wait]) return;
   if (inkLength(pts)<6) { [self clear]; [self mark:"learn_stray"]; return; }                                  // a touch by accident, not a letter
   [self mark:"learn_ok"]; [self learnTo:li+1]; }
 - (void)learnKey:(unichar)c { if (c=='q') { [NSApp terminate:nil]; return; }
@@ -56,9 +56,9 @@ static BOOL reading; static void readItem(Pad *pad, NSMutableString *o, int i, c
 // recording.csv -> one line per cleaned point: item,text,stroke,t,x_mm,y_mm,push. Only the accepted try of each item.
 static int strokes(Pad *pad, const char *path) { if (strstr(path,"locked") && !getenv("RELEASE_EXAM")) { fputs("this session is the locked exam\n",stderr); return 1; }
   FILE *f = fopen(path,"r"); if (!f) return 1; char l[256], w[32] = ""; double t,a,b,c,d; int i = -1; NSMutableDictionary *out = [NSMutableDictionary dictionary];
-  while (fgets(l,sizeof l,f)) { int k; char q[32]; if (sscanf(l,"%lf,P,learn_%d_%31[a-z]",&t,&k,q)==3) { i = k; strcpy(w,q); [pad clear]; } else if (strstr(l,"learn_redo")||strstr(l,"learn_stray")) [pad clear];
+  while (row(l,sizeof l,f)) { int k; char q[32]; if (sscanf(l,"%lf,P,learn_%d_%31[a-z]",&t,&k,q)==3) { i = k; strcpy(w,q); [pad clear]; } else if (strstr(l,"learn_redo")||strstr(l,"learn_stray")) [pad clear];
     else if (strstr(l,"learn_ok") && i>=0) { [pad finish]; NSMutableString *o = [NSMutableString string]; const Pt *p = pad->pts.bytes; int st = 0; for (long z=0;z<(long)(pad->pts.length/sizeof(Pt));z++) { st += p[z].start; [o appendFormat:@"%d,%s,%d,%.4f,%.6f,%.6f,%.2f\n",i,w,st,p[z].t,p[z].x*MMX,p[z].y*MMY,p[z].f]; } if (reading) { [o setString:@""]; readItem(pad,o,i,w); } out[@(i)] = o; i = -1; }
-    else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
+    else if (touchLine(l,&t,&a,&b,&c,&d)) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
   fclose(f); for (NSNumber *k in [out.allKeys sortedArrayUsingSelector:@selector(compare:)]) fputs([out[k] UTF8String],stdout); return 0; }
 
 // Session 1's raw readings are gone; only its untrimmed strokes are left. Undo their smoothing, then finish them again with today's

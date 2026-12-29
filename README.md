@@ -43,7 +43,7 @@ Without an Apple Development certificate the app is signed ad hoc, and macOS may
 
 1. Press **Control-Option-P** to switch on.
 2. Point at the place you want to write, using the trackpad as usual.
-3. Rest a finger in a bottom corner and press fairly firmly. A box the size of the real trackpad appears, and the light turns green.
+3. Rest a finger in a bottom corner and press fairly firmly. A box the size of the real trackpad appears, and the light turns green. It stays there until you switch off; to move it, lift the finger, point somewhere else, rest the finger again and press B.
 4. Write with the Pencil.
 5. Lift the finger. The trackpad is normal again, and the ink stays.
 
@@ -56,8 +56,9 @@ These keys work only while the finger is resting:
 | H | Highlighter | C | Copy ink as a picture |
 | E | Eraser | F | Life-size box or whole screen |
 | 1 to 5 | Colour | W | White page behind the ink |
+| B | Move the box to the pointer | | |
 
-PencilPad turns the trackpad's click off while you write and back on afterwards. If the click ever stays off, run `./PencilPad --clickon`.
+PencilPad turns the trackpad's click off while you write and back on afterwards. If the app is killed by force, a small helper puts the click back within a second. If the click ever stays off, run `./PencilPad --clickon`.
 
 ## Teach it your handwriting (Type mode)
 
@@ -96,10 +97,11 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 
 - **A finger must rest in a corner.** Without it the trackpad soon stops reporting the Pencil. Removing this need is the biggest open problem.
 - **The first touch is blind.** The trackpad cannot sense the Pencil before it presses.
+- **While PencilPad is on, only quick clicks work in the two bottom corners.** A press held longer than about 0.12 s counts as a finger resting to write. Click anywhere else as usual.
 - **Your writing hand must stay off the trackpad.** Its push would be mixed into the Pencil's.
 - **Type reads small letters a to z only.** No capitals, digits or punctuation.
 - **Marks do not scroll** with the page under them.
-- **The trackpad size is fixed in the code** (143 x 85 mm). Other MacBook models will probably draw at the wrong scale ([#3](https://github.com/tohraan/pencilpad/issues/3)).
+- **Tried on one trackpad size only** (143 x 85 mm). The app asks the trackpad for its size, but nobody has checked another MacBook model yet ([#3](https://github.com/tohraan/pencilpad/issues/3)).
 - **It relies on a private Apple framework** (`MultitouchSupport`), so a macOS update can break it, and it cannot go on the App Store.
 
 ## How it is built
@@ -118,7 +120,7 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 
 ## Privacy
 
-Nothing you write leaves your Mac, and PencilPad makes no network connections. The only download is the word list that `train/prepare.sh` fetches. `--learn`, `--words`, `--trace`, `--film` (camera) and the plain `./PencilPad` tool save recordings in the project folder. The app saves only the words you correct.
+Nothing you write leaves your Mac, and PencilPad makes no network connections. The only download is the word list that `train/prepare.sh` fetches. `--learn`, `--words`, `--trace`, `--film` (camera) and the plain `./PencilPad` tool save recordings in the project folder. The app saves the words you correct, and your marks (the newest 1,000 for each app), so they are still there after a restart. Both stay in `~/Library/Application Support/PencilPad`, readable only by you. Clearing the marks removes their file, and nothing written while a password field is active is saved.
 
 ## Contributing
 

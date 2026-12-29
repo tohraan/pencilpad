@@ -1,6 +1,6 @@
 #!/bin/sh
 # Every check that needs no trackpad and no recordings.  Made-up writing only, in a copy, so your own practice files are never touched.
-# ./test.sh        the four parts do not depend on each other, so they run side by side, each with a time limit
+# ./test.sh        the five parts do not depend on each other, so they run side by side, each with a time limit
 set -e
 SRC=$(cd "$(dirname "$0")" && pwd); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cd "$SRC"
 cp -R *.m *.h build.sh train "$D/"; cd "$D"; mkdir practice
@@ -14,10 +14,11 @@ words() { WORDS=1 "$D/PencilPad" --learntest words.csv > w.out; cat w.out; grep 
 reader() { "$D/PencilPad" --learntest practice/session-1.csv > l.out; cat l.out; grep -q 'problems 0' l.out || { echo "FAIL: practice mode"; return 1; }
   "$D/PencilPad" --inktest practice/session-1.csv > i.out; cat i.out; grep -q 'items without ink 0' i.out || { echo "FAIL: ink lost"; return 1; }
   sh train/prepare.sh 1 && (cd train && python3 export.py 1 ens=1 sim=40 per=20 junk=200 epochs=3 && python3 parity.py 1) || return 1; }
+app() { "$D/PencilPad" --apptest > p.out; cat p.out; grep -q 'problems 0' p.out || { echo "FAIL: app checks"; return 1; }; }
 export OMP_NUM_THREADS=2 VECLIB_MAXIMUM_THREADS=2   # leave the Mac usable while this runs
-for p in strokes options words reader; do ( b=$(date +%s); r=0; $p > $p.log 2>&1 || r=1; echo "$p: $((r)) $(($(date +%s)-b))s" > $p.end ) & done
-n=0; while [ "$(ls ./*.end 2>/dev/null | wc -l)" -lt 4 ] && [ $n -lt ${LIMIT:-240} ]; do sleep 1; n=$((n+1)); done
-bad=0; for p in strokes options words reader; do echo "== $p ($(cat $p.end 2>/dev/null || echo 'did not finish'))"; cat $p.log; grep -q "^$p: 0 " $p.end 2>/dev/null || bad=1; done
+for p in strokes options words app reader; do ( b=$(date +%s); r=0; $p > $p.log 2>&1 || r=1; echo "$p: $((r)) $(($(date +%s)-b))s" > $p.end ) & done
+n=0; while [ "$(ls ./*.end 2>/dev/null | wc -l)" -lt 5 ] && [ $n -lt ${LIMIT:-240} ]; do sleep 1; n=$((n+1)); done
+bad=0; for p in strokes options words app reader; do echo "== $p ($(cat $p.end 2>/dev/null || echo 'did not finish'))"; cat $p.log; grep -q "^$p: 0 " $p.end 2>/dev/null || bad=1; done
 if [ $bad = 1 ]; then pkill -P $$ 2>/dev/null; pkill -f "$D/PencilPad" 2>/dev/null; echo "FAIL: see above"; exit 1; fi
 ./build.sh; [ -f PencilPad.app/Contents/Resources/model.bin ] || { echo "FAIL: reader not in the app"; exit 1; }
 echo "all checks passed"

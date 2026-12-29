@@ -1,10 +1,12 @@
 // Draw on the MacBook trackpad with any stylus, using the trackpad's force centroid (where the push is centred).
 // Reads the trackpad through Apple's private MultitouchSupport; the only setting it changes is the click. Draw and Type send pen and key events to the app in front.
-// Switches the trackpad's own click off while open and back on at quit. After a crash: ./PencilPad --clickon
+// Switches the trackpad's own click off while a finger rests to write (the recording tools: while open) and back on after. After a crash: ./PencilPad --clickon
 // Build: ./build.sh
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
 #include <stdbool.h>
+#include <spawn.h>
+#include <sys/file.h>
 BOOL filmOpen(NSView *pad, NSString *dir); void filmKey(unichar c); void filmClose(void); void filmInk(void); NSString *filmStatus(void); // Film.m
 static void *trackpad; static int (*setClick)(void*,bool); static bool (*getClick)(void*);
 static void clickOn(void) { if (trackpad && setClick) setClick(trackpad,true); }
@@ -36,11 +38,13 @@ static BOOL quiet; static void speak(const char *s) { if (steps!=alone || quiet)
 #define CORNER(x,y) ((y)<.35 && ((x)<.22 || (x)>.75)) // where the resting finger is allowed
 #define FIRM 130 // a resting finger above this stays steady (and past the trackpad's click point), so the ink does not drift
 #define GAP MAX(0.07,3.2*dt) // a stroke only ends after this long without a usable reading (longer when the trackpad is in slow mode)
-@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; } @end
+@interface Pad : NSView { @public NSMutableData *pts, *raw; FILE *log; int step; double stepEnd, lastT, ax, ay, b0, bx, by; NSMutableData *full; BOOL anchor, down, hex, based, dots, hasEnd; int touches; double ink, px, py, pt, clk, dt, prevF, f1, f2, x1, y1, blank; int clicks; BOOL noFilter, hand, page; int tr; NSMutableArray *words; CGFloat cx; int row; double liftT, stillT, qx, qy, inkT; CGFloat PG; CGFloat ex, ey; CGFloat sx, sy; long total, off; BOOL waiting; int waitN, low; double waitT, waitX, waitY, waitS, heard; NSMutableData *late; } @end
 static int cmpD(const void*, const void*);
 #include "Trace.h"
 #define TRACING (tr>=0 && tr<nTasks)
-@interface Pad () - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
+static volatile double arrived; // when the newest reading came in, on the trackpad's own thread. It may still be waiting for a busy main thread
+static BOOL touchLine(const char *l, double *t, double *n, double *x, double *y, double *s);
+@interface Pad () - (void)felt:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (BOOL)quiet:(double)t; - (void)settle:(double)t; - (void)forget; - (void)touched:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)reading:(double)x y:(double)y f:(double)f t:(double)t; - (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t; - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t; @end
 #include "Learn.h"
 #include "Reader.h"
 @implementation Pad
@@ -62,12 +66,22 @@ static int cmpD(const void*, const void*);
 - (void)begin { [self clear]; step = 0; stepEnd = CFAbsoluteTimeGetCurrent()+steps[0].secs; [self mark:steps[0].name]; speak(steps[0].text); }
 - (void)tick { double now = clk = CFAbsoluteTimeGetCurrent();
   if (step>=0 && now>stepEnd) { step++; if (step>=nSteps) { step=-2; [self mark:"done"]; if (steps==alone) { puts("TEST COMPLETE: every step was recorded"); fflush(stdout); } speak("All done. Thank you"); if (steps==alone) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{ [NSApp terminate:nil]; }); } else { [self clear]; stepEnd = now+steps[step].secs; [self mark:steps[step].name]; speak(steps[step].text); } }
-  if (down && now-lastT>GAP) [self finish];
+  [self settle:now]; if ([self quiet:now]) [self finish];
   if (down) filmInk(); [self pageAt:now]; [self traceAt:now]; if (ls>=0) [self learnAt:now];
   static double next; if (trackpad && getClick && now>next) { next = now+1; if (getClick(trackpad)) { [self mark:"click_is_on"]; } else [self mark:"click_is_off"]; }
   self.needsDisplay = YES; }
-- (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
-  if (log) fprintf(log,"%.4f,T,%d,%.4f,%.4f,%.3f\n",t,n,x,y,s);
+// The touch count flickers: the resting finger vanishes for a few frames, or the writing hand brushes the pad. Wait before believing it.
+// Finger gone: its readings are kept, and used if it comes back. Something else touching: its push is mixed in, so those readings are dropped.
+#define DROPOUT .15
+#define BRUSH .08
+- (void)touchN:(int)n x:(double)x y:(double)y size:(double)s t:(double)t { if (log) fprintf(log,"%.4f,T,%d,%.4f,%.4f,%.3f\n",t,n,x,y,s); [self felt:n x:x y:y size:s t:t]; }
+- (void)felt:(int)n x:(double)x y:(double)y size:(double)s t:(double)t { [self settle:t]; if (anchor && touches==1 && !(n==1 && CORNER(x,y))) { if (!waiting) { waiting = YES; waitT = t; low = 0; late = [NSMutableData data]; } if (n) late = nil; waitN = n; waitX = x; waitY = y; waitS = s; return; }
+  if (waiting) { NSData *q = late; const Pt *p = q.bytes; long k = q.length/sizeof(Pt); waiting = NO; late = nil; if (down && !k) lastT = MIN(t,lastT+t-waitT); for (long i=0;i<k;i++) [self reading:p[i].x y:p[i].y f:p[i].f t:p[i].t]; }
+  [self touched:n x:x y:y size:s t:t]; }
+- (BOOL)quiet:(double)t { return down && !waiting && t-lastT>GAP && (arrived<=heard || t-arrived>1); } // nothing came for a while. With readings still in the queue, their own times decide
+- (void)settle:(double)t { if (!waiting || (low<3 && t-waitT<=(waitN>1?BRUSH:DROPOUT))) return; waiting = NO; late = nil; [self touched:waitN x:waitX y:waitY size:waitS t:waitT]; } // it lasted. A finger that really lifts takes its push along: three weak readings settle it early
+- (void)forget { waiting = anchor = based = hand = NO; late = nil; touches = 0; } // no touch is known any more
+- (void)touched:(int)n x:(double)x y:(double)y size:(double)s t:(double)t {
   if (n==0 && touches) liftT = t; touches = n;
   if (n!=1 || hypot((x-qx)*143,(y-qy)*85)>.15) { stillT = t; qx = x; qy = y; }
   // A touch outside the bottom corners is the writing hand. Its weight swamps the Pencil, so never use it as the resting finger.
@@ -80,6 +94,9 @@ static int cmpD(const void*, const void*);
 // reading (not just the finger's weight) also cancels any wrong zero the trackpad has picked up.
 - (void)forceX:(double)x y:(double)y f:(double)f t:(double)t {
   if (log) fprintf(log,"%.4f,F,%.4f,%.4f,%.1f,\n",t,x,y,f);
+  heard = t; [self settle:t]; if (!waiting) { [self reading:x y:y f:f t:t]; return; }
+  clk = t; if (!late) return; if (f<.5*b0) { low++; return; } low = 0; Pt r = {x,y,f}; r.t = t; [late appendBytes:&r length:sizeof r]; }
+- (void)reading:(double)x y:(double)y f:(double)f t:(double)t {
   if (t-prevF<.06) dt = dt ? dt*.8+(t-prevF)*.2 : t-prevF; prevF = t;   // the pad drops from ~120 to ~30 readings/s once the finger is still for ~4 s
   clk = t; if (down && t-lastT>GAP) [self finish];
   // The trackpad's own click: force freezes for ~3 readings while the motor fires and the position jumps. Skip ~55 ms and let the curve bridge it.
@@ -223,16 +240,43 @@ static Pad *pad; static NSPanel *strip; static BOOL writing;
 static void readItem(Pad *pad, NSMutableString *o, int i, const char *w) { static double G[MAXS][MAXG+1][26]; NSArray *r = readWord(pad->pts,pad->full,NO,G); [o appendFormat:@"%d,%s,%@,",i,w,[r componentsJoinedByString:@" "]];
   for (int k=0;k<26;k++) [o appendFormat:@"%.4f ",G[0][1][k]]; [o appendString:@"\n"]; }
 static void fingerAt(int n, double x, double y, double t); static void pressAt(double f, double t);
-static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x = n?t[0].x:0, y = n?t[0].y:0, s = n?t[0].size:0, now = CFAbsoluteTimeGetCurrent();
-  static int last; if (strip && writing && last!=1 && n==1 && CORNER(x,y) && setClick) setClick(trackpad,false); last = n;   // at once, before the finger presses hard enough to click
-  dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } [pad touchN:n x:x y:y size:s t:now]; }); return 0; }
-static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = CFAbsoluteTimeGetCurrent();
+// What the app is told about the contacts: how many, and where the resting finger is. If none is in a corner, the finger is gone: say "one, elsewhere", however many there are.
+// Apple's states: 1 starting, 2 hovering, 3 making contact, 4 touching, 5 breaking contact, 6 lingering, 7 leaving. Only 3 to 5 touch. If no state makes sense, count them all.
+// This list is not proven on hardware yet, so a finger already resting stays counted, whatever its state, for as long as the trackpad lists it.
+static int contacts(const Touch *t, int n, double *x, double *y, double *s) { static double lx, ly; static BOOL had; int k = 0, keep = -1; double near = .08; for (int i=0;i<n && had;i++) { double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<near) { near = d; keep = i; } } int at = -1, first = -1; BOOL known = NO; double best = 1e9; for (int i=0;i<n;i++) known |= t[i].state>=1 && t[i].state<=7;
+  for (int i=0;i<n;i++) { if (known && i!=keep && (t[i].state<3 || t[i].state>5)) continue; k++; if (first<0) first = i; double d = hypot(t[i].x-lx,t[i].y-ly); if (CORNER(t[i].x,t[i].y) && d<best) { best = d; at = i; } }
+  had = at>=0; if (!k) { *x = *y = *s = 0; return 0; } if (at<0) { at = first; k = 1; } else { lx = t[at].x; ly = t[at].y; } *x = t[at].x; *y = t[at].y; *s = t[at].size; return k; }
+// A recording keeps what the trackpad said, before any choice of ours:  time,T,how many,x,y,size,state  and then  x,y,size,state  for each further contact, up to 8. Old recordings stop after the size, and old
+// readers stop there too: for them it is the same line as ever. touchLine() reads both, and makes the live choice again where all contacts are known.
+static void logTouch(FILE *f, double now, const Touch *t, int n) { fprintf(f,"%.4f,T,%d",now,n); if (!n) fputs(",0.0000,0.0000,0.000",f); for (int i=0;i<n && i<8;i++) fprintf(f,",%.4f,%.4f,%.3f,%d",t[i].x,t[i].y,t[i].size,t[i].state); fputc('\n',f); }
+static BOOL touchLine(const char *l, double *t, double *n, double *x, double *y, double *s) { int u = 0, m = 0; Touch q[8] = {0}; if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf%n",t,n,x,y,s,&u)!=5) return NO; const char *p = l+u; if (*n<1) { contacts(q,0,x,y,s); return YES; }
+  q[0].x = *x; q[0].y = *y; q[0].size = *s; if (sscanf(p,",%d%n",&q[0].state,&u)==1) for (m=1,p+=u;m<8 && sscanf(p,",%f,%f,%f,%d%n",&q[m].x,&q[m].y,&q[m].size,&q[m].state,&u)==4;m++) p += u;
+  if (m && m==MIN(8,(int)*n)) { *n = contacts(q,m,x,y,s); *x = round(*x*1e4)/1e4; *y = round(*y*1e4)/1e4; *s = round(*s*1e3)/1e3; } return YES; } // as printed, not as a float
+static int onTouch(void *d, Touch *t, int n, double ts, int f) { double x, y, s, now = CFAbsoluteTimeGetCurrent(); NSData *all = pad->log ? [NSData dataWithBytes:t length:MIN(n,8)*sizeof(Touch)] : nil; int many = n; n = contacts(t,n,&x,&y,&s);
+  dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; fingerAt(n,x,y,now); } if (pad->log && all) logTouch(pad->log,now,all.bytes,many); [pad felt:n x:x y:y size:s t:now]; }); return 0; }
+static void onForce(void *d, Centroid *c, void *r) { Centroid k = *c; double now = arrived = CFAbsoluteTimeGetCurrent();
   dispatch_async(dispatch_get_main_queue(),^{ if (strip) { if (!writing) return; pressAt(k.force,now); } [pad forceX:k.nx y:k.ny f:k.force t:now]; }); }
+
+// One at a time, app or recording tool: the one holding this lock. It ends with the process, however that ends.
+static NSString *lockFile(void) { const char *t = getenv("GUARDFILE"); NSString *d = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad"]; if (t) return [@(t) stringByAppendingString:@".lock"]; [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]; return [d stringByAppendingPathComponent:@"lock"]; }
+static BOOL onlyOne(double wait) { int f = open(lockFile().fileSystemRepresentation,O_RDWR|O_CREAT|O_CLOEXEC,0600); if (f<0) return YES; while (flock(f,LOCK_EX|LOCK_NB)) { if (wait<=0) { close(f); return NO; } usleep(50000); wait -= .05; } return YES; }
+
+// Killed by force, the app cannot give the click back. So a small shell waits for the app to end, by any means: its input closes. Then it runs --guard, unless told "q" for a normal quit.
+// It ends right after, and does nothing if another copy is already open. Being a shell, it is not hit by "killall PencilPad".
+static int guardPipe = -1; static void guardBye(void) { if (guardPipe>=0) { write(guardPipe,"q\n",2); close(guardPipe); guardPipe = -1; } }
+static pid_t startGuard(void) { int p[2]; if (pipe(p)) return 0; fcntl(p[1],F_SETFD,FD_CLOEXEC); fcntl(p[1],F_SETNOSIGPIPE,1); extern char **environ; pid_t id = 0; posix_spawn_file_actions_t a; posix_spawn_file_actions_init(&a); posix_spawn_file_actions_adddup2(&a,p[0],0); for (int i=1;i<3;i++) posix_spawn_file_actions_addopen(&a,i,"/dev/null",O_WRONLY,0);
+  posix_spawnattr_t t; posix_spawnattr_init(&t); posix_spawnattr_setflags(&t,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETSID); char *v[] = {"sh","-c","read q || exec \"$0\" --guard",(char*)NSBundle.mainBundle.executablePath.fileSystemRepresentation,NULL};
+  int bad = posix_spawn(&id,"/bin/sh",&a,&t,v,environ); posix_spawn_file_actions_destroy(&a); posix_spawnattr_destroy(&t); close(p[0]); if (bad) { close(p[1]); return 0; } guardPipe = p[1]; atexit(guardBye); return id; }
+static int guardEnd(void) { if (!onlyOne(0)) return 0; const char *test = getenv("GUARDFILE"); if (test) { close(open(test,O_CREAT|O_WRONLY,0600)); return 0; } // tests leave a file instead of touching the click
+  void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW); void *(*mk)(void) = h?dlsym(h,"MTDeviceCreateDefault"):NULL; setClick = h?dlsym(h,"MTDeviceSetSystemForceResponseEnabled"):NULL; trackpad = mk?mk():NULL; clickOn(); return 0; }
 
 static void openPage(void) { pad->PG = 3*ROW; pad->page = YES; pad->words = [NSMutableArray array]; pad->cx = 20; [pad setFrameSize:NSMakeSize(1000,666+pad->PG)]; }
 void filmLog(const char *s) { [pad mark:s]; }
 
+static void *(*mtMake)(void); static int (*mtStart)(void*,int), (*mtStop)(void*); static void (*mtTouch)(void*,void*); static int (*mtForce)(void*,void*);
+static BOOL padStart(void) { if (!mtMake || getenv("PLAY")) return YES; if (trackpad && mtStop) mtStop(trackpad); void *d = mtMake(); if (!d) return NO; trackpad = d; mtTouch(d,onTouch); mtForce(d,onForce); return mtStart(d,0)==0; } // again after sleep: the old connection is stopped and left alone, in case a last reading is still under way
 #include "Type.h"
+#include "AppTest.h"
 // Scoring only (eval/run.sh): plays a log through the live ink path, 60 looks a second on the log's own clock, and writes what a person would have seen, in mm from the
 // bottom left. Never touches the trackpad, the screen or the settings. Rows: K marker, G target shape, N reading the engine accepted, V live tip (then pointer),
 // S finished stroke, D its ink, A its ink as last shown live, P its points (smoothed, raw, push). Timings go to stdout, so the rows are the same on every run.
@@ -264,6 +308,8 @@ static int evalLog(const char *path, const char *to) { if (strstr(path,"locked")
 static void onCrash(int s) { clickOn(); signal(s,SIG_DFL); raise(s); }
 
 int main(int argc, char **argv) { @autoreleasepool {
+  if (argc>1 && !strcmp(argv[1],"--guard")) return guardEnd();   // no window server, no Dock icon
+  if (argc>2 && !strcmp(argv[1],"--apptest")) return victim(argv[2]);
   [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
   pad = [[Pad alloc] initWithFrame:NSMakeRect(0,0,1000,666)]; pad->step = pad->tr = -1; [pad clear]; if (getenv("HC")) HC = atof(getenv("HC")); if (getenv("TC")) TC = atof(getenv("TC")); if (getenv("TURN")) TURN = atof(getenv("TURN")); if (getenv("LEAD")) LEAD = atof(getenv("LEAD")); if (getenv("HT")) HT = atof(getenv("HT"));
   if (argc>2 && !strcmp(argv[1],"--alonetest")) { // runs the --alone steps at once, silently and without the trackpad, and checks that each one is saved
@@ -296,9 +342,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     printf("reached the end: %s\n",pad->tr==nTasks?"yes":"NO"); fclose(pad->log); return 0; }
   if (argc>3 && !strcmp(argv[1],"--score")) { // recording.csv out.png: expected (blue) against actual (black), with distances
     FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d; int i = -1; NSImage *sheet = [[NSImage alloc] initWithSize:NSMakeSize(1800,4*298)]; NSMutableDictionary *got = [NSMutableDictionary dictionary];
-    while (fgets(l,sizeof l,f)) { int k; if (sscanf(l,"%lf,P,trace_%d",&t,&k)==2) { i = k; pad->tr = i; [pad clear]; } else if (strstr(l,"trace_redo")) [pad clear]; else if (strstr(l,"trace_ok") && i>=0) { [pad finish]; score(i,pad->pts); got[@(i)] = [pad->pts copy]; i = -1; }
+    while (row(l,sizeof l,f)) { int k; if (sscanf(l,"%lf,P,trace_%d",&t,&k)==2) { i = k; pad->tr = i; [pad clear]; } else if (strstr(l,"trace_redo")) [pad clear]; else if (strstr(l,"trace_ok") && i>=0) { [pad finish]; score(i,pad->pts); got[@(i)] = [pad->pts copy]; i = -1; }
       else if (strstr(l,"trace_skip") && i>=0) { printf("%-14s skipped\n",tasks[i].name); i = -1; }
-      else if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
+      else if (touchLine(l,&t,&a,&b,&c,&d)) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; }
     [sheet lockFocus]; [NSColor.whiteColor setFill]; NSRectFill(NSMakeRect(0,0,1800,1192)); int cell = 0;
     for (int k=0;k<nTasks;k++) if (!isPress(k)||!k) { NSAffineTransform *m = [NSAffineTransform transform]; [m translateXBy:(cell%4)*450+10 yBy:1192-(cell/4+1)*298*1.3+20]; [NSGraphicsContext saveGraphicsState]; [m concat]; CGFloat w = 430, h = 256;
       [[NSColor colorWithWhite:.8 alpha:1] setStroke]; [NSBezierPath strokeRect:NSMakeRect(0,0,w,h)]; [@(k?tasks[k].name:"presses: blue ring = real spot, black = reading") drawAtPoint:NSMakePoint(4,h+4) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:18]}];
@@ -310,8 +356,8 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>5 && !strcmp(argv[1],"--replay")) { // recording.csv out.png from to (CFAbsoluteTime)
     if (getenv("PAGE")) openPage(); FILE *f = fopen(argv[2],"r"); if (!f) return 1; char l[256]; double t,a,b,c,d, t0 = atof(argv[4]), t1 = atof(argv[5]);
     pad->noFilter = getenv("NOFILTER")!=NULL; if (getenv("INK")) pad->ink = atof(getenv("INK"));
-    while (fgets(l,sizeof l,f)) { if ((t=atof(l))<t0||t>t1) continue;
-      if (sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; [pad pageAt:t]; }
+    while (row(l,sizeof l,f)) { if ((t=atof(l))<t0||t>t1) continue;
+      if (touchLine(l,&t,&a,&b,&c,&d)) [pad touchN:a x:b y:c size:d t:t]; else if (sscanf(l,"%lf,F,%lf,%lf,%lf",&t,&a,&b,&c)==4) [pad forceX:a y:b f:c t:t]; [pad pageAt:t]; }
     [pad finish]; if (pad->page) { [pad commit]; printf("words %lu\n",pad->words.count); } const Pt *q = pad->pts.bytes; int jumps = 0, strokes = 0; for (long i=0;i<(long)(pad->pts.length/sizeof(Pt));i++) { if (q[i].start) strokes++;
       else if (q[i].t-q[i-1].t<.02 && hypot((q[i].rx-q[i-1].rx)*143,(q[i].ry-q[i-1].ry)*85)>6) jumps++; }
     printf("strokes %d, clicks filtered %d, jumps over 6 mm left in ink %d\n",strokes,pad->clicks,jumps); NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r];
@@ -324,20 +370,26 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (argc>2 && !strcmp(argv[1],"--inktest")) return inkTest(argv[2],argc>3?argv[3]:NULL);
   if (argc>2 && !strcmp(argv[1],"--learntest")) { wordsOnly = !!getenv("WORDS"); int bad = learnTest(pad,argv[2]); if (argc>3) for (int k=0;k<2;k++) { li = k?NL+1:4; [pad clear]; double t = pad->clk; LAND LEG(.4,.8,.45,.4) RUN(40,0,0,0) LEG(.5,.8,.45,.4) RUN(40,0,0,0)
     NSBitmapImageRep *r = [pad bitmapImageRepForCachingDisplayInRect:pad.bounds]; [pad cacheDisplayInRect:pad.bounds toBitmapImageRep:r]; [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s-%d.png",argv[3],k] atomically:YES]; } return bad; }
+  if (argc>1 && !strcmp(argv[1],"--apptest")) return appTest();
   // From here on the trackpad is live. A mistyped or missing option must never get this far
   if (argc>1 && !strncmp(argv[1],"--",2)) { const char *live[] = {"--app","--on","--film","--trace","--alone","--learn","--words","--clickon"}; BOOL ok = NO; for (int i=0;i<8;i++) ok |= !strcmp(argv[1],live[i]); if (!ok) { fprintf(stderr,"unknown option, or something missing after it: %s\n",argv[1]); return 2; } }
+  // The app and the recording tools share one lock: two of them would fight over the click, and the guard of one would leave it off for the other. The wait is for a guard that is just finishing
+  if (argc<2 || strcmp(argv[1],"--clickon")) { BOOL test = !!getenv("GUARDFILE"); if (!onlyOne(test?0:2)) { puts("PencilPad is already open. Quit it first (pencil icon in the menu bar, Quit PencilPad), then try again"); return 1; } if (test) return 3; } // tests never go further
   void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",RTLD_NOW);
   void *(*mk)(void) = dlsym(h,"MTDeviceCreateDefault"); int (*go)(void*,int) = dlsym(h,"MTDeviceStart");
   void (*rt)(void*,void*) = dlsym(h,"MTRegisterContactFrameCallback"); int (*rf)(void*,void*) = dlsym(h,"MTRegisterForceCentroidCallback");
   void *dev = mk&&go&&rt&&rf ? mk() : NULL; if (!dev) { puts("trackpad not available"); return 1; }
   trackpad = dev; setClick = dlsym(h,"MTDeviceSetSystemForceResponseEnabled"); getClick = dlsym(h,"MTDeviceGetSystemForceResponseEnabled");
+  int (*size)(void*,int*,int*) = dlsym(h,"MTDeviceGetSensorSurfaceDimensions"); int wide = 0, high = 0; if (size && !size(dev,&wide,&high)) setSize(wide/100.,high/100.);
   if (argc>1 && !strcmp(argv[1],"--clickon")) { clickOn(); printf("trackpad click is %s\n",getClick&&getClick(dev)?"ON":"OFF"); return 0; }
   if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) { // the product: menu bar, floating strip, typing. Nothing written here is recorded, except words the user corrects
+
     NSString *res = NSBundle.mainBundle.resourcePath; NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; if (!readerLoad(res)) { M.nets = 0; puts("no reader: Mark and Draw only"); } else loadHand(res);
     FILE *mine = fopen([NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PencilPad/my-words.txt"].UTF8String,"r"); if (mine && M.nets) { char w[64]; while (fscanf(mine,"%63s",w)==1) { for (char *c=w;*c;c++) *c = tolower(*c); addWord(w,-9); } fclose(mine); }
-    clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
+    startGuard(); clickOn(); atexit(clickOn); int bad[] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP}; for (int i=0;i<5;i++) signal(bad[i],onCrash);
     static dispatch_source_t q[3]; int sg[] = {SIGINT,SIGTERM,SIGHUP}; for (int i=0;i<3;i++) { signal(sg[i],SIG_IGN); q[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sg[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(q[i],^{ [NSApp terminate:nil]; }); dispatch_resume(q[i]); }
     buildUI(); const char *play = getenv("PLAY"); if (play) feed(play); else { rt(dev,onTouch); rf(dev,onForce); } if (!play && go(dev,0)) { puts("trackpad start failed"); return 1; }
+    mtMake = mk; mtStart = go; mtStop = dlsym(h,"MTDeviceStop"); mtTouch = rt; mtForce = rf;
     [NSTimer scheduledTimerWithTimeInterval:1/60. repeats:YES block:^(NSTimer *t){ typeTick(); }]; if (argc>1 && !strcmp(argv[1],"--on")) setWriting(YES); [NSApp run]; return 0; }
   NSString *dir = [[[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"logs"];
   NSString *path = [dir stringByAppendingFormat:argc>1 && !strcmp(argv[1],"--alone")?@"/alone-%.0f.csv":@"/run-%.0f.csv",[NSDate date].timeIntervalSince1970]; wordsOnly = argc>1 && !strcmp(argv[1],"--words"); BOOL learn = wordsOnly || argc>1 && !strcmp(argv[1],"--learn"); int from = 0;
@@ -345,11 +397,12 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (wordsOnly) { ls = 0; path = [pd stringByAppendingPathComponent:@"words-1.csv"]; from = doneIn(path); if (from>=ITEMS) { puts("the word practice is finished"); return 0; } printf("word practice, starting at %d of %d\n",from+1,ITEMS); }
     else for (ls=0;ls<SESSIONS;ls++) { path = sessionPath(pd,ls); if ((from=doneIn(path))<ITEMS) break; } if (ls==SESSIONS) { puts("all three practice sessions are finished"); return 0; } if (!wordsOnly) printf("practice session %d of %d, starting at %d of %d\n",ls+1,SESSIONS,from+1,ITEMS); }
   pad->log = fopen(path.UTF8String,learn?"a":"w"); if (learn && !pad->log) { puts("could not save the practice session"); return 1; } printf("recording to %s\n",pad->log?path.UTF8String:"NOWHERE (could not open log)"); fflush(stdout);
+  if (MMX!=143 || MMY!=85) [pad mark:[NSString stringWithFormat:@"pad_%.2f_%.2f",MMX,MMY].UTF8String];
   rt(dev,onTouch); rf(dev,onForce); int s = go(dev,0); if (s) { printf("trackpad start failed: %d\n",s); return 1; }
   BOOL trace = argc>1 && !strcmp(argv[1],"--trace"); if (learn) [pad learnTo:from]; else if (trace) [pad traceTo:FIRST]; else if (argc>1 && !strcmp(argv[1],"--alone")) { steps = alone; nSteps = sizeof alone/sizeof *alone; } else openPage(); NSWindow *w = [[NSWindow alloc] initWithContentRect:pad.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
   w.title = @"PencilPad"; w.contentView = pad; w.releasedWhenClosed = NO; [w center]; [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:pad];
   [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n){ [NSApp terminate:nil]; }];
-  atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
+  startGuard(); atexit(clickOn); static dispatch_source_t src[3]; int sig[] = {SIGINT,SIGTERM,SIGHUP};
   for (int i=0;i<3;i++) { signal(sig[i],SIG_IGN); src[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,sig[i],0,dispatch_get_main_queue()); dispatch_source_set_event_handler(src[i],^{ [NSApp terminate:nil]; }); dispatch_resume(src[i]); }
   if (setClick) setClick(dev,false); BOOL off = getClick && !getClick(dev); printf("trackpad click is %s\n",off?"OFF until you quit":"still ON"); fflush(stdout); [pad mark:off?"click_off":"click_on"];
   if (argc>1 && !strcmp(argv[1],"--film") && filmOpen(pad,dir)) [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n){ filmClose(); }];

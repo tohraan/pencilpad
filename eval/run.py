@@ -25,6 +25,10 @@ def build(src, tmp, patch=()):
     own, theirs = open(os.path.join(REPO, 'PencilPad.m')).read(), open(os.path.join(d, 'PencilPad.m')).read(); inkh, typ = (open(os.path.join(d, f)).read() for f in ('Ink.h', 'Type.h'))
     a, z = own.index('// Scoring only (eval/run.sh)'), own.index('static void onCrash('); player = own[a:z]; hook = '  if (argc>3 && !strcmp(argv[1],"--eval")) return evalLog(argv[2],argv[3]); // recording.csv out.csv (a new file)\n'
     if '// Scoring only (eval/run.sh)' in theirs: theirs = theirs[:theirs.index('// Scoring only (eval/run.sh)')]+theirs[theirs.index('static void onCrash('):].replace(hook, '')
+    if 'static BOOL touchLine(' in theirs:   # newer recordings list every contact on a line: choose the resting finger the way the live app does
+        for x, y in (('sscanf(l,"%lf,T,%lf,%lf,%lf,%lf",&t,&a,&b,&c,&d)==5', 'touchLine(l,&t,&a,&b,&c,&d)'), ('fgets(l,sizeof l,f)', 'row(l,sizeof l,f)')):
+            if player.count(x) != 1: raise SystemExit('the player in PencilPad.m changed: update build() in eval/run.py')
+            player = player.replace(x, y)
     if re.search(r'\*\s*drawn\b', theirs): player = player.replace('[pad->pts copy]', '[pad->drawn copy]')   # builds that keep finished ink apart from the letter reader's points
     live = re.search(r'- \(void\)draw \{.*?if \(pad->down\) \{ (.*?\bNSData \*d = [^;]*;)', inkh, re.S); gap = re.search(r'if \(pad->down && now-pad->lastT>(.*?)\) \[pad finish\];', typ); at = '  if (argc>2 && !strcmp(argv[1],"--inktest"))'
     if not gap and 'if ([pad quiet:now]) [pad finish];' in typ and '- (BOOL)quiet:' in theirs:   # newer builds keep the rule in one method
