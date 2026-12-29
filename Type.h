@@ -70,13 +70,13 @@ static void setWriting(BOOL on) { if (on==writing) return; if (on && !allowed(YE
 // Once a second while on. If the permission is taken away, a dead event tap could block the mouse, so let go of everything.
 static void checkAccess(void) { if (!allowed(NO)) { setWriting(NO); closeTaps(); say(@"Switched off: allow PencilPad in System Settings > Privacy & Security > Accessibility"); [strip orderFrontRegardless]; } else if (openTaps() && !dry && !CGEventTapIsEnabled(tap)) CGEventTapEnable(tap,true); }
 // Sleep and fast user switching: everything off and the trackpad normal, then on again as it was. The trackpad connection does not reliably survive sleep, so it is made anew.
-enum { ASLEEP = 1, SWITCHED = 2 }; static int away; static BOOL wasOn, hadBox; static BOOL padStart(void);
-static void leave(int why) { if (!away) { wasOn = writing; hadBox = boxSet; } away |= why; setWriting(NO); }
-static void comeBack(int why, int tries) { if (!(away&why)) return; if (!padStart() && tries>0) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ comeBack(why,tries-1); }); return; }
+enum { ASLEEP = 1, SWITCHED = 2 }; static int away, nap[3]; static BOOL wasOn, hadBox; // nap counts the departures of each kind, so a return that was put off before the last one is out of date static BOOL padStart(void);
+static void leave(int why) { nap[why]++; if (!away || writing) { wasOn = writing; hadBox = boxSet; } away |= why; setWriting(NO); }
+static void comeBack(int why, int tries, int n) { if (n!=nap[why] || !(away&why)) return; if (!padStart() && tries>0) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ comeBack(why,tries-1,n); }); return; }
   away &= ~why; if (away || !wasOn) return; setWriting(YES); boxSet = hadBox; }
 static void watchSleep(void) { NSNotificationCenter *c = NSWorkspace.sharedWorkspace.notificationCenter; void (^on)(NSString*,void(^)(void)) = ^(NSString *n, void (^f)(void)) { [c addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { f(); }]; };
-  on(NSWorkspaceWillSleepNotification,^{ leave(ASLEEP); }); on(NSWorkspaceSessionDidResignActiveNotification,^{ leave(SWITCHED); }); on(NSWorkspaceSessionDidBecomeActiveNotification,^{ comeBack(SWITCHED,10); });
-  on(NSWorkspaceDidWakeNotification,^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ comeBack(ASLEEP,10); }); }); }
+  on(NSWorkspaceWillSleepNotification,^{ leave(ASLEEP); }); on(NSWorkspaceSessionDidResignActiveNotification,^{ leave(SWITCHED); }); on(NSWorkspaceSessionDidBecomeActiveNotification,^{ comeBack(SWITCHED,10,nap[SWITCHED]); });
+  on(NSWorkspaceDidWakeNotification,^{ int n = nap[ASLEEP]; dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ comeBack(ASLEEP,10,n); }); }); }
 static EventHotKeyRef hot[5]; static struct { int id; UInt32 k, m; } hk[] = {{1,kVK_ANSI_P,controlKey|optionKey},{2,kVK_ANSI_Z,controlKey|optionKey},{10,kVK_ANSI_1,controlKey},{11,kVK_ANSI_2,controlKey},{12,kVK_ANSI_3,controlKey}};
 static void wordKeys(BOOL on) { for (int i=1;i<5;i++) if (on && !hot[i]) { EventHotKeyID d = {'PnPd',hk[i].id}; RegisterEventHotKey(hk[i].k,hk[i].m,d,GetApplicationEventTarget(),0,&hot[i]); } else if (!on && hot[i]) { UnregisterEventHotKey(hot[i]); hot[i] = NULL; } }
 static OSStatus onHot(EventHandlerCallRef h, EventRef e, void *u) { EventHotKeyID i; GetEventParameter(e,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof i,NULL,&i); if (i.id==1) setWriting(!writing); else if (writing && i.id==2) takeBack(); else if (writing) choose(pad,i.id-10); return noErr; }
