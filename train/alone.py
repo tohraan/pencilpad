@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Judges a no-finger recording (./PencilPad --alone writes logs/alone-*.csv), using the app's own NoFinger.h.
   python3 train/alone.py logs/alone-NNN.csv      pass / unclear / fail for each question
-  python3 train/alone.py --selftest              made-up recordings: one that must pass, one that must fail, one with a step missing
-The recording is only read. Exit code: 0 all passed, 1 something failed, 2 not a usable recording, 3 nothing failed but something is unclear."""
+  python3 train/alone.py --selftest              made-up recordings: one that must pass, one that must fail, one with a step missing, one with late lines and a hand on the pad
+What cannot be judged is named and left out; it never counts as passed.
+The recording is only read. Exit code: 0 all passed, 1 something failed, 2 nothing in it can be judged, 3 nothing failed but something is unclear or missing."""
 import ctypes, os, subprocess, sys, tempfile
 import numpy as np
 STEPS = 'ready a_hold a_lift1 a_pump a_lift2 a_dabs a_lift3 a_quick a_lift4 a_letters a_lift5 f_down f_letters'.split()
 MM = np.array([143., 85.]); DT = .00815; K = .067; D = ctypes.c_double
 SHIM = '''#include "NoFinger.h"
-static NfP out[NFN+16];
+static NfP out[NFO];
 void start(double spread, double usual, double cx, double cy, double old) { nfForget(); NFS = spread; NFP = usual; if (old>=0) { nf.old = old; nf.oldT = 0; nf.c[0] = cx; nf.c[1] = cy; } }
 int stroke(const double *v, int n, double *o, double *s) { int k = 0; for (int i=0;i<n;i++) nfRead(v[4*i+1],v[4*i+2],v[4*i+3],v[4*i],0,.07,out,&k); for (int i=0;i<k;i++) { o[5*i] = out[i].t; o[5*i+1] = out[i].x; o[5*i+2] = out[i].y; o[5*i+3] = out[i].f; o[5*i+4] = out[i].sd; }
   s[0] = nf.a; s[1] = sqrt(fmax(0,nf.sd*nf.sd-NFE*NFE)); nfEnd(); s[2] = nf.old; s[3] = nf.c[0]; s[4] = nf.c[1]; return k; }
@@ -23,7 +24,7 @@ def ptr(a): return a.ctypes.data_as(ctypes.POINTER(D))
 
 def solve(L, press, before, spread=12., usual=2.):
     """before: (old zero, x, y, time it ended) or None. Returns path rows (t x y push errorbar), leftover, its error, zero at the end"""
-    v = press.copy(); t0 = before[3] if before else v[0, 0]-9; v[:, 0] -= t0; v = np.ascontiguousarray(v); o = np.zeros((1300, 5)); s = np.zeros(5)
+    v = press.copy(); t0 = before[3] if before else v[0, 0]-9; v[:, 0] -= t0; v = np.ascontiguousarray(v); o = np.zeros((2000, 5)); s = np.zeros(5)
     L.start(spread, usual, *((before[1], before[2], before[0]) if before else (0., 0., -1.)))
     n = L.stroke(ptr(v), len(v), ptr(o), ptr(s)); o = o[:n].copy(); o[:, 0] += t0; return o, s[0], s[1], (s[2], s[3], s[4], press[-1, 0])
 
@@ -38,8 +39,8 @@ def load(path):
         except (ValueError, IndexError): pass
     return np.array(F).reshape(-1, 4), np.array(T).reshape(-1, 4), P
 
-def presses(F, gap=.07):
-    """runs of readings with a place (push over 10)"""
+def presses(F, gap=.15):
+    """runs of readings with a place (push over 10). The trackpad looks away for up to 133 ms in the middle of a press"""
     V = F[F[:, 3] > 10]
     if not len(V): return []
     cut = np.where(np.diff(V[:, 0]) > gap)[0]+1; return [p for p in np.split(V, cut) if len(p) >= 8 and p[:, 3].max() >= 18]
@@ -61,7 +62,7 @@ def fade(runs):
     return k(rows), np.percentile(b, 2.5), np.percentile(b, 97.5), sum(map(len, rows))
 
 def recovered(r, k):
-    h = np.diff(r[:, 0], prepend=r[0, 0]); g = np.cumsum(np.r_[0, h[1:]*k/(3*DT)*r[:-1, 3]]); return r[:, 3]+g
+    h = np.diff(r[:, 0], prepend=r[0, 0]); g = np.cumsum(np.r_[0, (1-np.exp(-h[1:]*k/(3*DT)))*r[:-1, 3]]); return r[:, 3]+g
 
 def held(F, T):
     """the Pencil with a resting finger: reading minus the finger's own reading"""
@@ -103,9 +104,8 @@ def apart(a, b):
     return A[n, n]/M[n, n]
 
 def five(items, size):
-    """an accidental tap is not one of the five"""
-    if len(items) > 5: keep = sorted(sorted(range(len(items)), key=lambda i: -size(items[i]))[:5]); return [items[i] for i in keep]
-    return items
+    """the first five that are no accidental tap: that is what the step asks for"""
+    return [i for i in items if size(i) >= 8][:5]
 
 def judge(name, ok, bad, text):
     v = 'PASS' if ok else 'FAIL' if bad else 'UNCLEAR'; print('%-8s %s: %s' % (v, name, text)); return v
@@ -114,21 +114,21 @@ def analyse(path, L):
     F, T, P = load(path); at = {}; print(os.path.basename(path))
     for i, (t, n) in enumerate(P):
         if n in STEPS or n == 'done': at[n] = t      # if a step was started again, the last time counts
-    lost = [s for s in STEPS if s not in at]
-    if lost or 'done' not in at: print('NOT USABLE: missing', ', '.join(lost+['done']*('done' not in at))); return 2
-    if [at[s] for s in STEPS] != sorted(at[s] for s in STEPS): print('NOT USABLE: steps out of order'); return 2
-    end = dict(zip(STEPS, [at[s] for s in STEPS[1:]]+[at['done']])); part = lambda A, s: A[(A[:, 0] >= at[s]) & (A[:, 0] < end[s])]
-    why = []
-    for s in ('a_hold', 'a_pump', 'a_dabs', 'a_quick', 'a_letters'):
-        if not presses(part(F, s)): why.append(s+' has no Pencil push')
-        if (part(T, s)[:, 1] > 0).any(): why.append(s+' has a finger or hand on the trackpad')
-    if not (part(T, 'f_letters')[:, 1] == 1).any(): why.append('f_letters has no resting finger')
-    if why: print('NOT USABLE: '+'; '.join(why)); return 2
-    print('all %d steps present' % len(STEPS)); out = []
-    R = {s: presses(part(F, s)) for s in ('a_hold', 'a_pump', 'a_dabs', 'a_quick', 'a_letters')}
+    need = ('a_hold', 'a_pump', 'a_dabs', 'a_quick', 'a_letters', 'f_letters'); lost = [s for s in STEPS if s not in at]
+    print('missing steps: '+', '.join(lost) if lost else 'all %d steps present' % len(STEPS)); order = sorted((t, n) for n, t in at.items()); stop = {}
+    for s in need:      # a step lasts until the next one that asks for writing, so a slow start that runs into "lift" still counts
+        if s in at: stop[s] = min([t for t, n in order if t > at[s] and 'lift' not in n], default=1e18)
+    part = lambda A, s: A[(A[:, 0] >= at[s]) & (A[:, 0] < stop[s])] if s in at else A[:0]
+    touch = T[T[:, 1] > 0, 0]; R = {}
+    for s in need[:5]:
+        r = presses(part(F, s)); R[s] = [q for q in r if not ((touch > q[0, 0]-.1) & (touch < q[-1, 0]+.05)).any()]
+        if s in at and not r: print('left out: %s, not one Pencil push in it' % s)
+        if len(R[s]) < len(r): print('left out: %d of %d pushes in %s, a finger or hand was on the trackpad' % (len(r)-len(R[s]), len(r), s))
+    if not any(R.values()): print('NOT USABLE: no Pencil push without a finger'); return 2
+    out = []
     # 1. the fade
     f = fade([r for s in R for r in R[s]])
-    if f is None: out.append(judge('fade', False, False, 'too few readings to measure it'))
+    if f is None or not R['a_hold']: out.append(judge('fade', False, False, 'too few readings, or no push in a_hold'))
     else:
         h = max(R['a_hold'], key=len); r = recovered(h, K); r = r[h[:, 0] > h[0, 0]+.15]; off = np.percentile(abs(r/np.median(r)-1), 90) if len(r) > 4 else 9
         out.append(judge('fade', .062 <= f[0] <= .072 and off <= .1, not .055 <= f[0] <= .080 or off > .2, '%.4f (95%% range %.4f to %.4f, %d steps; wanted 0.062 to 0.072); held push recovered within %.0f%% (wanted 10%%), visible for %.2f s' % (*f, 100*off, h[-1, 0]-h[0, 0])))
@@ -158,8 +158,8 @@ def analyse(path, L):
         for r, o in paths[s]:
             if g and r[0, 0]-g[-1][-1][0][-1, 0] < .25: g[-1].append((r, o))     # a short silence is a hole in one stroke, not a new one
             else: g.append([(r, o)])
-        items[s] = five(g, lambda q: sum(length(o[:, 1:3]) for _, o in q if len(o)))
-    good = doubt = 0; notes = []
+        items[s] = five(g, lambda q: max(sum(length(o[:, 1:3]) for _, o in q if len(o)), max(np.linalg.norm(np.ptp(r[:, 1:3]*MM, axis=0)) for r, _ in q)))     # by the raw reading too, so that a refused stroke still counts as one
+    good = doubt = 0; notes = []; found = sum(map(len, items.values()))
     for s in items:
         for q in items[s]:
             holes = [b[0][0, 0]-a[0][-1, 0] for a, b in zip(q, q[1:])]; hole = max(holes+[np.diff(r[:, 0]).max() for r, _ in q]); o = [o for _, o in q if len(o)]
@@ -169,11 +169,12 @@ def analyse(path, L):
             x = o[-1][-6:]; peak = max(np.percentile(y[:, 3], 70) for y in o); fall = max(x[-2, 3]-x[-1, 3], x[-3, 3]-x[-2, 3], .003*peak)/peak
             sign = length(x[[0, -1], 1:3])/max(1, (x[-1, 0]-x[0, 0])/DT)*(q[-1][0][-1, 0]-q[0][0][0, 0])/fall
             good += sign <= 40 and hole <= .07; doubt += 20 < sign <= 40 and hole <= .07; notes.append('%.0f%s' % (sign, '' if hole <= .07 else ' hole %.0f ms' % (1000*hole)))
-    out.append(judge('complete', good >= 9 and doubt <= 3, good <= 6, '%d of 10 lines and letters look complete to 5 mm with no hole over 70 ms, %d of them doubtful (wanted 9, fails at 6)' % (good, doubt))); print('         lines %d, letters %d found. Sign of a lost end (fine under 20, lost over 40): %s' % (len(items['a_quick']), len(items['a_letters']), ', '.join(notes)))
+    out.append(judge('complete', good >= 9 and doubt <= 3, found-good >= 4, '%d of the %d lines and letters found look complete to 5 mm with no hole over 70 ms, %d of them doubtful (wanted 9 of 10, fails when 4 are not)' % (good, found, doubt))); print('         lines %d, letters %d found. Sign of a lost end (fine under 20, lost over 40): %s' % (len(items['a_quick']), len(items['a_letters']), ', '.join(notes)))
     # 4. the same letters as with a finger
     A = [np.concatenate([o for _, o in q if len(o)]) if any(len(o) for _, o in q) else None for q in items['a_letters']]
+    print('         '+', '.join('%s %.2f s in' % (c, q[0][0][0, 0]-at['a_letters']) for c, q in zip('closz', items['a_letters'])))
     if len(H) != 5: out.append(judge('letters', False, False, '%d finger-held letters found, 5 needed' % len(H)))
-    elif len(A) != 5: out.append(judge('letters', False, len(A) < 3, '%d letters found without a finger, 5 needed' % len(A)))
+    elif len(A) != 5: out.append(judge('letters', False, False, '%d letters found without a finger, 5 needed' % len(A)))
     else:
         d = [apart(h[:, 1:3], firm(a[:, :4])[:, 1:3]) if a is not None else 99 for h, a in zip(H, A)]; n = sum(x <= 3 for x in d)
         out.append(judge('letters', n >= 4, n <= 2, '%d of 5 within 3 mm of the finger-held ones (wanted 4, fails at 2): ' % n+', '.join('%s %.1f' % (c, x) for c, x in zip('closz', d))))
@@ -190,7 +191,7 @@ def shape(c):
     if c == '-': return np.c_[-30+60*t, 0*t]
     return np.zeros((60, 2))                           # a dab
 
-def made_up(path, good, seed=0, skip=None):
+def made_up(path, good, seed=0, skip=None, late=False):
     r = np.random.default_rng(seed); t = 1000.; out = []; z = np.zeros(3); ph = 0; hand = 230 if good else 70
     def push(c, at, secs, finger=None, pump=0):
         nonlocal t, z, ph
@@ -210,19 +211,21 @@ def made_up(path, good, seed=0, skip=None):
         if n != skip: out.append('%.4f,P,%s,' % (t, n))
     mid = MM/2
     for s in STEPS:
+        if s == 'a_lift4' and late: t -= .4
         step(s); t += .8
         if s == 'a_hold': push('.', mid, 3)
         if s == 'a_pump': push('.', mid, 4, pump=.3)
         if s == 'a_dabs':
             for i, g in enumerate((.3, .5, .9, .4, 1.3, .6, .8)): push('.', mid+[(-45, 45)[i % 2], 0], .3); t += g
         if s == 'a_quick':
-            for i in range(5): push('-', mid+[0, 20-10*i], .4 if good else 1.); t += .7
+            for i in range(1 if late else 5): push('-', mid+[0, 20-10*i], .4 if good else 1.); t += .7
         if s in ('a_letters', 'f_letters'):
             fw = np.r_[1, .92*143, .1*85]*150 if s[0] == 'f' else None
-            for c in 'closz':
+            for c in 'closz'+'l'*(late and fw is None):
                 if fw is not None:
                     for _ in range(60): t += DT; out.append('%.4f,T,1,0.9200,0.1000,0.500' % t); out.append('%.4f,F,0.9200,0.1000,150.0,' % t)
                 push(c, mid, .5 if good else 1.3, fw); t += 0 if fw is not None else .7
+            if late and fw is None: out.append('%.4f,T,1,0.0200,0.5400,0.500' % (t-.8))
             if fw is not None:
                 for _ in range(20): t += DT; out.append('%.4f,F,0.9200,0.1000,150.0,' % t)
         t += .8
@@ -232,6 +235,6 @@ if __name__ == '__main__':
     if len(sys.argv) != 2: print(__doc__); sys.exit(2)
     if sys.argv[1] != '--selftest': sys.exit(analyse(sys.argv[1], library()))
     L = library(); d = tempfile.mkdtemp(); wrong = 0
-    for nm, good, skip, want in (('should-pass', 1, None, 0), ('should-fail', 0, None, 1), ('step-missing', 1, 'a_dabs', 2)):
-        p = '%s/%s.csv' % (d, nm); made_up(p, good, skip=skip); got = analyse(p, L); os.remove(p); wrong += got != want; print('--', 'as expected' if got == want else 'WRONG', '\n')
+    for nm, good, skip, late, want in (('should-pass', 1, None, 0, 0), ('should-fail', 0, None, 0, 1), ('step-missing', 1, 'a_dabs', 0, 3), ('late-and-touched', 1, None, 1, 3)):
+        p = '%s/%s.csv' % (d, nm); made_up(p, good, skip=skip, late=late); got = analyse(p, L); os.remove(p); wrong += got != want; print('--', 'as expected' if got == want else 'WRONG', '\n')
     os.rmdir(d); print('self test', 'passed' if not wrong else 'FAILED'); sys.exit(wrong > 0)
