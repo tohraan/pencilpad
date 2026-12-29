@@ -97,8 +97,9 @@ static CGEventRef early; static double earlyT; static BOOL owed; static NSMutabl
 static void post(CGEventRef e) { CGEventSetIntegerValueField(e,kCGEventSourceUserData,MINE); if (dry) [posted addObject:@(CGEventGetType(e))]; else CGEventPost(kCGHIDEventTap,e); }
 static void clickLater(BOOL real) { if (!early) return; if (real) { post(early); pressed = owed = YES; } CFRelease(early); early = NULL; }
 static void letGo(void);
-static void screensChanged(void) { letGo(); NSScreen *s = nil; for (NSScreen *q in NSScreen.screens) if (idOf(q)==deskID) s = q; useScreen(s ?: NSScreen.screens.firstObject); placeBox(); } // a display was added, removed or resized
-static void letGo(void) { clickLater(YES); if (held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; }
+static BOOL refit; // a display changed during a hold: wait for the finger to lift
+static void screensChanged(void) { if (held) { refit = YES; return; } refit = NO; letGo(); NSScreen *s = nil; for (NSScreen *q in NSScreen.screens) if (idOf(q)==deskID) s = q; useScreen(s ?: NSScreen.screens.firstObject); placeBox(); } // a display was added, removed or resized
+static void letGo(void) { clickLater(YES); if (held) clickOn(); cand = held = NO; if (keyTap) CGEventTapEnable(keyTap,false); liveView.needsDisplay = barView.needsDisplay = YES; if (refit) screensChanged(); }
 static BOOL boxSet, firm; // the box has its place for this session; the finger has been firm enough during this hold
 static NSString *hint(void) { if (!held) firm = NO; else if (pad->b0>=FIRM) firm = YES; // what is wrong, if anything. Never while writing, except the one thing that stops the ink
   if (pad->hand) return @"Your writing hand is touching the trackpad"; if (pad->down || pad->clk-pad->inkT<3) return nil; if (pad->b0<(firm?.7:1)*FIRM) return @"Press your resting finger firmer"; return pad->dt>.02 && pad->clk-pad->stillT>2.5 ? @"Roll your resting finger a tiny bit" : nil; } // only if readings really come slowly: rolling bends the ink
