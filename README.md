@@ -120,7 +120,7 @@ Draw mode was checked in Excalidraw and tldraw by playing back a recording.
 
 ## Privacy
 
-Nothing you write leaves your Mac, and PencilPad makes no network connections. The only download is the word list that `train/prepare.sh` fetches. `--learn`, `--words`, `--trace`, `--film` (camera) and the plain `./PencilPad` tool save recordings in the project folder. The app saves the words you correct, and your marks, so they are still there after a restart. Both stay in `~/Library/Application Support/PencilPad`, readable only by you. Clearing the marks removes them from the file, and nothing written while a password field is active is saved.
+Nothing you write leaves your Mac, and PencilPad makes no network connections. The only download is the word list that `train/prepare.sh` fetches. `--learn`, `--words`, `--trace`, `--film` (camera) and the plain `./PencilPad` tool save recordings in the project folder. The app saves the words you correct, and your marks (the newest 1,000 for each app), so they are still there after a restart. Both stay in `~/Library/Application Support/PencilPad`, readable only by you. Clearing the marks removes their file, and nothing written while a password field is active is saved.
 
 ## Contributing
 
